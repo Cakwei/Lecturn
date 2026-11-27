@@ -1,0 +1,121 @@
+import type {
+	ChunkUploadStatus,
+	Lecture,
+	SystemCapabilities,
+	TranscriptSegment,
+} from "./types";
+
+const DEFAULT_API_BASE_URL = "http://127.0.0.1:8765";
+const DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024; // 5 MiB chunks for 3+ hour files & mobile resilience
+
+export class LectureApiClient {
+	private baseUrl: string;
+
+	constructor(baseUrl: string = DEFAULT_API_BASE_URL) {
+		this.baseUrl = baseUrl.replace(/\/+$/, "");
+	}
+
+	setBaseUrl(url: string): void {
+		this.baseUrl = url.replace(/\/+$/, "");
+	}
+
+	getBaseUrl(): string {
+		return this.baseUrl;
+	}
+
+	getMediaUrl(lectureId: string): string {
+		return `${this.baseUrl}/api/lectures/${encodeURIComponent(lectureId)}/media`;
+	}
+
+	private async request<T>(path: string, init?: RequestInit): Promise<T> {
+		const res = await fetch(`${this.baseUrl}${path}`, init);
+		if (!res.ok) {
+			const detail = await res.text();
+			throw new Error(`API ${res.status}: ${detail || res.statusText}`);
+		}
+		if (res.status === 204) {
+			return undefined as T;
+		}
+		return (await res.json()) as T;
+	}
+
+	health(): Promise<{ status: string; version: string }> {
+		return this.request("/api/system/health");
+	}
+
+	capabilities(): Promise<SystemCapabilities> {
+		return this.request("/api/system/capabilities");
+	}
+
+	listLectures(): Promise<Lecture[]> {
+		return this.request("/api/lectures");
+	}
+
+	getLecture(lectureId: string): Promise<Lecture> {
+		return this.request(`/api/lectures/${encodeURIComponent(lectureId)}`);
+	}
+
+	getSegments(lectureId: string): Promise<TranscriptSegment[]> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/segments`,
+		);
+	}
+
+	deleteLecture(lectureId: string): Promise<void> {
+		return this.request(`/api/lectures/${encodeURIComponent(lectureId)}`, {
+			method: "DELETE",
+		});
+	}
+
+	/**
+	 * Upload a large lecture file in resumable chunks so 3+ hour files work
+	 * reliably on both desktop and future mobile clients.
+	 */
+	async uploadLectureChunked(
+		file: File,
+		metadata: { title: string; course?: string; language?: string },
+		onProgress?: (uploadedBytes: number, totalBytes: number) => void,
+		chunkSize: number = DEFAULT_CHUNK_SIZE,
+	): Promise<Lecture> {
+		const initForm = new FormData();
+		initForm.append("filename", file.name);
+		initForm.append("total_bytes", String(file.size));
+		initForm.append("title", metadata.title);
+		if (metadata.course) initForm.append("course", metadata.course);
+		if (metadata.language) initForm.append("language", metadata.language);
+		if (file.type) initForm.append("mime_type", file.type);
+
+		const session = await this.request<ChunkUploadStatus>(
+			"/api/lectures/uploads/init",
+			{ method: "POST", body: initForm },
+		);
+
+		let offset = 0;
+		let finalLectureId: string | null = null;
+
+		while (offset < file.size) {
+			const slice = file.slice(offset, offset + chunkSize);
+			const chunkForm = new FormData();
+			chunkForm.append("offset", String(offset));
+			chunkForm.append("chunk", slice, file.name);
+
+			const status = await this.request<ChunkUploadStatus>(
+				`/api/lectures/uploads/${encodeURIComponent(session.upload_id)}`,
+				{ method: "PATCH", body: chunkForm },
+			);
+
+			offset = status.received_bytes;
+			onProgress?.(offset, status.total_bytes);
+			if (status.completed && status.lecture_id) {
+				finalLectureId = status.lecture_id;
+			}
+		}
+
+		if (!finalLectureId) {
+			throw new Error("Chunked upload completed without lecture_id");
+		}
+		return this.getLecture(finalLectureId);
+	}
+}
+
+export const lectureApi = new LectureApiClient();
