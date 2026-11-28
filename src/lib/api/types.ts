@@ -56,3 +56,48 @@ export interface TranscriptSegment {
 	speaker: string | null;
 	confidence: number | null;
 }
+
+export interface TranscribeOptions {
+	model?: string;
+	device?: "auto" | "cuda" | "mps" | "cpu";
+	language?: string;
+}
+
+export interface TranscriptionProgress {
+	lecture_id: string;
+	status: LectureStatus;
+	total_chunks: number;
+	completed_chunks: number;
+	failed_chunks: number;
+	percent: number;
+	error_message: string | null;
+}
+
+export type TranscriptionEvent =
+	| {
+			type: "status";
+			data: {
+				lecture_id: string;
+				status: LectureStatus;
+				total_chunks?: number;
+			};
+	  }
+	| {
+			type: "chunk_done";
+			data: {
+				lecture_id: string;
+				chunk_index: number;
+				completed_chunks: number;
+				total_chunks: number;
+				percent: number;
+			};
+	  }
+	| {
+			type: "completed";
+			data: { lecture_id: string; status: "completed"; total_chunks: number };
+	  }
+	| { type: "paused"; data: { lecture_id: string; status: "paused" } }
+	| {
+			type: "error";
+			data: { lecture_id: string; status: "failed"; detail: string };
+	  };

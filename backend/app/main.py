@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.lectures import router as lectures_router
 from app.api.system import router as system_router
+from app.api.transcription import router as transcription_router
 from app.core.config import settings
 from app.db.database import init_db
 
@@ -33,6 +34,7 @@ def create_app() -> FastAPI:
 
     app.include_router(system_router)
     app.include_router(lectures_router)
+    app.include_router(transcription_router)
     return app
 
 

@@ -1,0 +1,6 @@
+# Speech-to-Text packages (installed on demand or in venv)
+# Windows/Linux (CUDA GPU or CPU) & macOS (CPU int8):
+faster-whisper>=1.1.0
+
+# Optional for Apple Silicon (macOS arm64) GPU acceleration:
+# mlx-whisper>=0.4.0

@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+from app.media.installer import find_ffmpeg_binary
+
 
 @dataclass(frozen=True)
 class HardwareCapabilities:
@@ -81,7 +83,7 @@ def detect_capabilities() -> HardwareCapabilities:
     os_name = platform.system()
     arch = platform.machine().lower()
     cpu_count = os.cpu_count() or 1
-    ffmpeg_path = shutil.which("ffmpeg")
+    ffmpeg_path = find_ffmpeg_binary()
     cuda_available = _detect_cuda()
     mps_available = _detect_mps(os_name, arch)
 

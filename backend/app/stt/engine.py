@@ -1,0 +1,157 @@
+import importlib.util
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from app.core.config import settings
+from app.core.hardware import detect_capabilities
+
+
+@dataclass(frozen=True)
+class TranscribedSegment:
+    """Single transcribed segment relative to the chunk's start (in ms)."""
+
+    start_ms: int
+    end_ms: int
+    text: str
+    confidence: float | None = None
+
+
+class TranscriptionEngine(Protocol):
+    """Abstract STT engine interface for Whisper backends."""
+
+    def transcribe_chunk(
+        self, wav_path: Path, language: str | None = None
+    ) -> list[TranscribedSegment]:
+        ...
+
+
+class FasterWhisperEngine:
+    """Cross-platform Whisper engine powered by CTranslate2 (CUDA GPU & CPU)."""
+
+    _model_cache: dict[tuple[str, str, str], object] = {}
+
+    def __init__(
+        self,
+        model_name: str,
+        device: str = "cpu",
+        compute_type: str = "int8",
+    ) -> None:
+        self.model_name = model_name
+        self.device = device
+        self.compute_type = compute_type
+
+    def _get_model(self):
+        if importlib.util.find_spec("faster_whisper") is None:
+            raise RuntimeError(
+                "faster-whisper is not installed. Run: "
+                "pip install -r backend/requirements-stt.txt"
+            )
+        from faster_whisper import WhisperModel
+
+        key = (self.model_name, self.device, self.compute_type)
+        if key not in self._model_cache:
+            self._model_cache[key] = WhisperModel(
+                self.model_name,
+                device=self.device,
+                compute_type=self.compute_type,
+            )
+        return self._model_cache[key]
+
+    def transcribe_chunk(
+        self, wav_path: Path, language: str | None = None
+    ) -> list[TranscribedSegment]:
+        model = self._get_model()
+        segments_iter, _info = model.transcribe(
+            str(wav_path),
+            language=language or None,
+            vad_filter=True,
+            beam_size=5,
+        )
+        results: list[TranscribedSegment] = []
+        for seg in segments_iter:
+            text = (seg.text or "").strip()
+            if not text:
+                continue
+            results.append(
+                TranscribedSegment(
+                    start_ms=int(round(seg.start * 1000)),
+                    end_ms=int(round(seg.end * 1000)),
+                    text=text,
+                    confidence=getattr(seg, "avg_logprob", None),
+                )
+            )
+        return results
+
+
+class MlxWhisperEngine:
+    """Apple Silicon GPU-accelerated Whisper engine via mlx-whisper (macOS arm64)."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+
+    def transcribe_chunk(
+        self, wav_path: Path, language: str | None = None
+    ) -> list[TranscribedSegment]:
+        if importlib.util.find_spec("mlx_whisper") is None:
+            raise RuntimeError(
+                "mlx-whisper is not installed. Run: pip install mlx-whisper"
+            )
+        import mlx_whisper
+
+        repo = (
+            self.model_name
+            if "/" in self.model_name
+            else f"mlx-community/whisper-{self.model_name}-mlx"
+        )
+        result = mlx_whisper.transcribe(
+            str(wav_path),
+            path_or_hf_repo=repo,
+            language=language or None,
+        )
+        segments: list[TranscribedSegment] = []
+        for seg in result.get("segments", []):
+            text = str(seg.get("text", "")).strip()
+            if not text:
+                continue
+            segments.append(
+                TranscribedSegment(
+                    start_ms=int(round(float(seg["start"]) * 1000)),
+                    end_ms=int(round(float(seg["end"]) * 1000)),
+                    text=text,
+                    confidence=seg.get("avg_logprob"),
+                )
+            )
+        return segments
+
+
+def resolve_engine(
+    model_name: str | None = None,
+    device: str | None = None,
+) -> TranscriptionEngine:
+    """
+    Pick the best Whisper engine for the host OS/GPU or honor explicit override.
+    """
+    chosen_model = model_name or settings.whisper_model
+    chosen_device = (device or settings.whisper_device).lower()
+    caps = detect_capabilities()
+
+    if chosen_device == "auto":
+        chosen_device = caps.recommended_device
+
+    if chosen_device == "mps" and importlib.util.find_spec("mlx_whisper") is not None:
+        return MlxWhisperEngine(model_name=chosen_model)
+
+    if chosen_device == "cuda" and caps.cuda_available:
+        return FasterWhisperEngine(
+            model_name=chosen_model,
+            device="cuda",
+            compute_type="float16",
+        )
+
+    # Cross-platform CPU fallback (Windows, macOS, Linux) using int8 quantization
+    return FasterWhisperEngine(
+        model_name=chosen_model,
+        device="cpu",
+        compute_type="int8",
+    )

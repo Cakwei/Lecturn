@@ -1,7 +1,10 @@
-from fastapi import APIRouter
+import asyncio
+
+from fastapi import APIRouter, HTTPException, status
 
 from app.core.config import settings
 from app.core.hardware import detect_capabilities
+from app.media.installer import install_ffmpeg_sync
 from app.schemas.system import SystemCapabilitiesResponse
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -31,3 +34,16 @@ async def get_capabilities() -> SystemCapabilitiesResponse:
         recommended_compute_type=caps.recommended_compute_type,
         default_whisper_model=settings.whisper_model,
     )
+
+
+@router.post("/ffmpeg/install")
+async def install_ffmpeg() -> dict[str, str]:
+    """Download and install FFmpeg on demand into the app's local bin directory."""
+    try:
+        path = await asyncio.to_thread(install_ffmpeg_sync)
+        return {"status": "installed", "ffmpeg_path": str(path)}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to install FFmpeg: {exc}",
+        ) from exc

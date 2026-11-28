@@ -2,6 +2,9 @@ import type {
 	ChunkUploadStatus,
 	Lecture,
 	SystemCapabilities,
+	TranscribeOptions,
+	TranscriptionEvent,
+	TranscriptionProgress,
 	TranscriptSegment,
 } from "./types";
 
@@ -47,6 +50,10 @@ export class LectureApiClient {
 		return this.request("/api/system/capabilities");
 	}
 
+	installFfmpeg(): Promise<{ status: string; ffmpeg_path: string }> {
+		return this.request("/api/system/ffmpeg/install", { method: "POST" });
+	}
+
 	listLectures(): Promise<Lecture[]> {
 		return this.request("/api/lectures");
 	}
@@ -65,6 +72,65 @@ export class LectureApiClient {
 		return this.request(`/api/lectures/${encodeURIComponent(lectureId)}`, {
 			method: "DELETE",
 		});
+	}
+
+	startTranscription(
+		lectureId: string,
+		options?: TranscribeOptions,
+	): Promise<TranscriptionProgress> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/transcribe`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(options ?? {}),
+			},
+		);
+	}
+
+	pauseTranscription(lectureId: string): Promise<TranscriptionProgress> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/pause`,
+			{ method: "POST" },
+		);
+	}
+
+	getTranscriptionProgress(lectureId: string): Promise<TranscriptionProgress> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/progress`,
+		);
+	}
+
+	subscribeLectureEvents(
+		lectureId: string,
+		onEvent: (event: TranscriptionEvent) => void,
+		onError?: (err: Event) => void,
+	): () => void {
+		const url = `${this.baseUrl}/api/lectures/${encodeURIComponent(lectureId)}/events`;
+		const source = new EventSource(url);
+		const eventNames: TranscriptionEvent["type"][] = [
+			"status",
+			"chunk_done",
+			"completed",
+			"paused",
+			"error",
+		];
+
+		for (const name of eventNames) {
+			source.addEventListener(name, (ev) => {
+				const message = ev as MessageEvent<string>;
+				onEvent({
+					type: name,
+					data: JSON.parse(message.data),
+				} as TranscriptionEvent);
+			});
+		}
+
+		if (onError) {
+			source.onerror = onError;
+		}
+
+		return () => source.close();
 	}
 
 	/**
