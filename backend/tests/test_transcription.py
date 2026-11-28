@@ -69,6 +69,64 @@ def test_resolve_managed_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert resolve_ffmpeg_path() == str(fake_bin)
 
 
+def test_select_btbn_asset_url():
+    from app.media.installer import select_btbn_asset_url
+
+    release = {
+        "assets": [
+            {
+                "name": "ffmpeg-n7.1-latest-win64-gpl-shared-7.1.zip",
+                "browser_download_url": "https://example.com/shared.zip",
+            },
+            {
+                "name": "ffmpeg-n7.1-latest-win64-gpl-7.1.zip",
+                "browser_download_url": "https://example.com/static-win64.zip",
+            },
+        ]
+    }
+    assert (
+        select_btbn_asset_url(release, "win64-gpl-7.1.zip")
+        == "https://example.com/static-win64.zip"
+    )
+    # Also matches generic suffix while skipping -shared builds
+    release2 = {
+        "assets": [
+            {
+                "name": "ffmpeg-master-latest-win64-gpl.zip",
+                "browser_download_url": "https://example.com/master-win64.zip",
+            }
+        ]
+    }
+    assert (
+        select_btbn_asset_url(release2, "win64-gpl.zip")
+        == "https://example.com/master-win64.zip"
+    )
+
+
+def test_load_pcm16_wav_as_float32(tmp_path: Path):
+    from app.stt.engine import FasterWhisperEngine
+
+    wav_file = tmp_path / "sample.wav"
+    _write_silent_wav(wav_file, duration_sec=0.1, rate=16000)
+    arr = FasterWhisperEngine._load_pcm16_wav_as_float32(wav_file)
+    assert arr.shape == (1600,)
+    assert str(arr.dtype) == "float32"
+
+
+def test_mlx_repo_resolution():
+    from app.stt.engine import MlxWhisperEngine
+
+    assert (
+        MlxWhisperEngine.resolve_hf_repo("large-v3-turbo")
+        == "mlx-community/whisper-large-v3-turbo"
+    )
+    assert (
+        MlxWhisperEngine.resolve_hf_repo("large-v3")
+        == "mlx-community/whisper-large-v3-mlx"
+    )
+    assert MlxWhisperEngine.resolve_hf_repo("custom/repo") == "custom/repo"
+
+
 @pytest.mark.asyncio
 async def test_transcription_pipeline_and_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -1,6 +1,8 @@
 import type {
 	ChunkUploadStatus,
 	Lecture,
+	SummaryCreatePayload,
+	SummaryRecord,
 	SystemCapabilities,
 	TranscribeOptions,
 	TranscriptionEvent,
@@ -131,6 +133,33 @@ export class LectureApiClient {
 		}
 
 		return () => source.close();
+	}
+
+	listSummaries(lectureId: string): Promise<SummaryRecord[]> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/summaries`,
+		);
+	}
+
+	saveSummary(
+		lectureId: string,
+		payload: SummaryCreatePayload,
+	): Promise<SummaryRecord> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/summaries`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(payload),
+			},
+		);
+	}
+
+	deleteSummary(lectureId: string, summaryId: string): Promise<void> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/summaries/${encodeURIComponent(summaryId)}`,
+			{ method: "DELETE" },
+		);
 	}
 
 	/**

@@ -70,14 +70,14 @@ def build_range_response(
             end = int(end_str) if end_str else file_size - 1
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+            status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
             detail="Invalid Range header",
             headers={"Content-Range": f"bytes */{file_size}"},
         ) from exc
 
     if start < 0 or end >= file_size or start > end:
         raise HTTPException(
-            status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+            status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
             detail="Requested range out of bounds",
             headers={"Content-Range": f"bytes */{file_size}"},
         )

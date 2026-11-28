@@ -101,3 +101,18 @@ export type TranscriptionEvent =
 			type: "error";
 			data: { lecture_id: string; status: "failed"; detail: string };
 	  };
+
+export interface SummaryRecord {
+	id: string;
+	lecture_id: string;
+	preset: string;
+	model_name: string;
+	content_markdown: string;
+	created_at: string;
+}
+
+export interface SummaryCreatePayload {
+	preset: string;
+	model_name: string;
+	content_markdown: string;
+}

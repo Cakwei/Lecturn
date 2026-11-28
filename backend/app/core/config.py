@@ -1,5 +1,22 @@
+import os
+import platform
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _default_data_dir() -> Path:
+    """Return the OS-standard per-user application data directory."""
+    app_id = "com.lecturetranscribe.desktop"
+    system = platform.system()
+    if system == "Darwin":
+        return Path.home() / "Library" / "Application Support" / app_id
+    if system == "Windows":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / app_id
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    return base / app_id
 
 
 class Settings(BaseSettings):
@@ -16,12 +33,13 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8765
 
-    data_dir: Path = Path(__file__).resolve().parents[2] / "data"
+    data_dir: Path = _default_data_dir()
     cors_origins: list[str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "tauri://localhost",
         "http://tauri.localhost",
+        "https://tauri.localhost",
     ]
 
     # Whisper defaults (used in Phase 2)

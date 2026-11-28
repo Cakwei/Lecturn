@@ -1,4 +1,5 @@
 import importlib.util
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -58,14 +59,30 @@ class FasterWhisperEngine:
             )
         return self._model_cache[key]
 
+    @staticmethod
+    def _load_pcm16_wav_as_float32(wav_path: Path):
+        """
+        Read a 16kHz mono 16-bit PCM WAV via stdlib `wave` -> float32 ndarray.
+        Passing a numpy array directly to faster-whisper avoids PyAV `av.open`
+        version incompatibilities (e.g. `metadata_errors` removed in PyAV 19+).
+        """
+        import numpy as np
+
+        with wave.open(str(wav_path), "rb") as wf:
+            frames = wf.readframes(wf.getnframes())
+        return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+
     def transcribe_chunk(
         self, wav_path: Path, language: str | None = None
     ) -> list[TranscribedSegment]:
         model = self._get_model()
+        audio = self._load_pcm16_wav_as_float32(wav_path)
         segments_iter, _info = model.transcribe(
-            str(wav_path),
+            audio,
             language=language or None,
-            vad_filter=True,
+            vad_filter=False,
+            no_speech_threshold=0.8,
+            condition_on_previous_text=False,
             beam_size=5,
         )
         results: list[TranscribedSegment] = []
@@ -87,8 +104,23 @@ class FasterWhisperEngine:
 class MlxWhisperEngine:
     """Apple Silicon GPU-accelerated Whisper engine via mlx-whisper (macOS arm64)."""
 
+    _HF_REPOS: dict[str, str] = {
+        "tiny": "mlx-community/whisper-tiny-mlx",
+        "base": "mlx-community/whisper-base-mlx",
+        "small": "mlx-community/whisper-small-mlx",
+        "medium": "mlx-community/whisper-medium-mlx",
+        "large-v3": "mlx-community/whisper-large-v3-mlx",
+        "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
+    }
+
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
+
+    @classmethod
+    def resolve_hf_repo(cls, model_name: str) -> str:
+        if "/" in model_name:
+            return model_name
+        return cls._HF_REPOS.get(model_name, f"mlx-community/whisper-{model_name}")
 
     def transcribe_chunk(
         self, wav_path: Path, language: str | None = None
@@ -99,15 +131,14 @@ class MlxWhisperEngine:
             )
         import mlx_whisper
 
-        repo = (
-            self.model_name
-            if "/" in self.model_name
-            else f"mlx-community/whisper-{self.model_name}-mlx"
-        )
+        repo = self.resolve_hf_repo(self.model_name)
+        audio = FasterWhisperEngine._load_pcm16_wav_as_float32(wav_path)
         result = mlx_whisper.transcribe(
-            str(wav_path),
+            audio,
             path_or_hf_repo=repo,
             language=language or None,
+            no_speech_threshold=0.8,
+            condition_on_previous_text=False,
         )
         segments: list[TranscribedSegment] = []
         for seg in result.get("segments", []):
