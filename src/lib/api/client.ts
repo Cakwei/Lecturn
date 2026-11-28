@@ -162,6 +162,78 @@ export class LectureApiClient {
 		);
 	}
 
+	async testAiKey(params: {
+		provider: "gemini" | "anthropic" | "openai" | "ollama";
+		model: string;
+		apiKey?: string;
+		ollamaHost?: string;
+	}): Promise<{ status: string; reply: string }> {
+		const headers: Record<string, string> = {
+			"Content-Type": "application/json",
+		};
+		if (params.apiKey) {
+			headers["X-API-Key"] = params.apiKey;
+		}
+		return this.request("/api/ai/test", {
+			method: "POST",
+			headers,
+			body: JSON.stringify({
+				provider: params.provider,
+				model: params.model,
+				ollama_host: params.ollamaHost ?? "http://127.0.0.1:11434",
+			}),
+		});
+	}
+
+	async aiChatStream(params: {
+		provider: "gemini" | "anthropic" | "openai" | "ollama";
+		model: string;
+		apiKey?: string;
+		ollamaHost?: string;
+		system: string;
+		messages: Array<{ role: "user" | "assistant"; content: string }>;
+		signal?: AbortSignal;
+		onToken?: (delta: string) => void;
+	}): Promise<string> {
+		const headers: Record<string, string> = {
+			"Content-Type": "application/json",
+		};
+		if (params.apiKey) {
+			headers["X-API-Key"] = params.apiKey;
+		}
+		const res = await fetch(`${this.baseUrl}/api/ai/chat`, {
+			method: "POST",
+			headers,
+			signal: params.signal,
+			body: JSON.stringify({
+				provider: params.provider,
+				model: params.model,
+				system: params.system,
+				messages: params.messages,
+				ollama_host: params.ollamaHost ?? "http://127.0.0.1:11434",
+				stream: true,
+			}),
+		});
+		if (!res.ok) {
+			const detail = await res.text();
+			throw new Error(`AI ${res.status}: ${detail || res.statusText}`);
+		}
+		const reader = res.body?.getReader();
+		if (!reader) return "";
+		const decoder = new TextDecoder();
+		let full = "";
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			const chunk = decoder.decode(value, { stream: true });
+			if (chunk) {
+				full += chunk;
+				params.onToken?.(chunk);
+			}
+		}
+		return full;
+	}
+
 	/**
 	 * Upload a large lecture file in resumable chunks so 3+ hour files work
 	 * reliably on both desktop and future mobile clients.
