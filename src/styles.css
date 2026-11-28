@@ -6,6 +6,23 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Modal dialog scroll containment (modern-web-guidance: dialog) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(10, 20, 24, 0.55);
+  backdrop-filter: blur(4px);
+}
+
+/* Defer layout/paint for off-screen segments in 3+ hour transcripts */
+.transcript-segment-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+
 :root {
   --sea-ink: #173a40;
   --sea-ink-soft: #416166;

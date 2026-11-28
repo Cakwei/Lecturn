@@ -6,20 +6,66 @@ export interface PlatformAdapter {
 	readonly kind: "tauri-desktop" | "web-or-mobile";
 	getApiBaseUrl(): Promise<string>;
 	setApiBaseUrl(url: string): Promise<void>;
+	getDefaultExportDir(): Promise<string | null>;
+	pickExportDirectory(): Promise<string | null>;
+	saveExportFile(
+		directory: string,
+		filename: string,
+		content: string,
+	): Promise<string>;
+	getSecret(key: string): Promise<string | null>;
+	setSecret(key: string, value: string): Promise<void>;
 }
 
 const API_URL_STORAGE_KEY = "lecture_transcribe.api_base_url";
+const EXPORT_DIR_STORAGE_KEY = "lecture_transcribe.export_dir";
+const WEB_SECRET_PREFIX = "lecture_transcribe.secret.";
 const DEFAULT_LOCAL_API_URL = "http://127.0.0.1:8765";
+const STRONGHOLD_CLIENT = "lecture-transcribe";
+const STRONGHOLD_VAULT_PASSWORD = "lecture-transcribe-local-vault";
 
-function isTauriRuntime(): boolean {
-	return (
-		typeof window !== "undefined" &&
-		"__TAURI_INTERNALS__" in (window as unknown as Record<string, unknown>)
-	);
+interface TauriInternals {
+	invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+	metadata?: { currentWindow?: { label?: string } };
+}
+
+function getTauriInternals(): TauriInternals | null {
+	if (typeof window === "undefined") return null;
+	const win = window as unknown as { __TAURI_INTERNALS__?: TauriInternals };
+	return win.__TAURI_INTERNALS__ ?? null;
+}
+
+let strongholdCtxPromise: Promise<{
+	stronghold: { save: () => Promise<void> };
+	store: {
+		get: (key: string) => Promise<Uint8Array | null>;
+		insert: (key: string, value: number[]) => Promise<void>;
+		remove: (key: string) => Promise<Uint8Array | null>;
+	};
+}> | null = null;
+
+async function getStrongholdStore() {
+	if (!strongholdCtxPromise) {
+		strongholdCtxPromise = (async () => {
+			const { Stronghold } = await import("@tauri-apps/plugin-stronghold");
+			const tauri = getTauriInternals();
+			if (!tauri) throw new Error("Stronghold requires Tauri runtime");
+			const vaultPath = await tauri.invoke<string>("get_stronghold_vault_path");
+			const stronghold = await Stronghold.load(
+				vaultPath,
+				STRONGHOLD_VAULT_PASSWORD,
+			);
+			const client = await stronghold
+				.loadClient(STRONGHOLD_CLIENT)
+				.catch(() => stronghold.createClient(STRONGHOLD_CLIENT));
+			return { stronghold, store: client.getStore() };
+		})();
+	}
+	return strongholdCtxPromise;
 }
 
 export const platformAdapter: PlatformAdapter = {
-	kind: isTauriRuntime() ? "tauri-desktop" : "web-or-mobile",
+	kind: getTauriInternals() ? "tauri-desktop" : "web-or-mobile",
 
 	async getApiBaseUrl(): Promise<string> {
 		if (typeof window !== "undefined") {
@@ -32,6 +78,90 @@ export const platformAdapter: PlatformAdapter = {
 	async setApiBaseUrl(url: string): Promise<void> {
 		if (typeof window !== "undefined") {
 			window.localStorage.setItem(API_URL_STORAGE_KEY, url.trim());
+		}
+	},
+
+	async getDefaultExportDir(): Promise<string | null> {
+		if (typeof window !== "undefined") {
+			const saved = window.localStorage.getItem(EXPORT_DIR_STORAGE_KEY);
+			if (saved) return saved;
+		}
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		try {
+			return await tauri.invoke<string>("get_default_export_dir");
+		} catch {
+			return null;
+		}
+	},
+
+	async pickExportDirectory(): Promise<string | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		const picked = await tauri.invoke<string | null>("pick_export_directory");
+		if (picked && typeof window !== "undefined") {
+			window.localStorage.setItem(EXPORT_DIR_STORAGE_KEY, picked);
+		}
+		return picked;
+	},
+
+	async saveExportFile(
+		directory: string,
+		filename: string,
+		content: string,
+	): Promise<string> {
+		const tauri = getTauriInternals();
+		if (!tauri) {
+			throw new Error("Native file export requires Tauri desktop runtime.");
+		}
+		if (typeof window !== "undefined" && directory.trim()) {
+			window.localStorage.setItem(EXPORT_DIR_STORAGE_KEY, directory.trim());
+		}
+		return tauri.invoke<string>("save_export_file", {
+			directory,
+			filename,
+			content,
+		});
+	},
+
+	async getSecret(key: string): Promise<string | null> {
+		if (getTauriInternals()) {
+			try {
+				const { store } = await getStrongholdStore();
+				const raw = await store.get(key);
+				if (!raw || raw.length === 0) return null;
+				return new TextDecoder().decode(new Uint8Array(raw));
+			} catch {
+				return null;
+			}
+		}
+		if (typeof window !== "undefined") {
+			return window.sessionStorage.getItem(`${WEB_SECRET_PREFIX}${key}`);
+		}
+		return null;
+	},
+
+	async setSecret(key: string, value: string): Promise<void> {
+		if (getTauriInternals()) {
+			const { stronghold, store } = await getStrongholdStore();
+			if (value.trim()) {
+				const encoded = Array.from(new TextEncoder().encode(value.trim()));
+				await store.insert(key, encoded);
+			} else {
+				await store.remove(key);
+			}
+			await stronghold.save();
+			return;
+		}
+		if (typeof window !== "undefined") {
+			if (value.trim()) {
+				window.sessionStorage.setItem(
+					`${WEB_SECRET_PREFIX}${key}`,
+					value.trim(),
+				);
+			} else {
+				window.sessionStorage.removeItem(`${WEB_SECRET_PREFIX}${key}`);
+			}
 		}
 	},
 };
