@@ -10,14 +10,11 @@ from pathlib import Path
 
 from app.core.config import settings
 
-
 def ffmpeg_binary_name() -> str:
     return "ffmpeg.exe" if platform.system() == "Windows" else "ffmpeg"
 
-
 def managed_ffmpeg_path() -> Path:
     return settings.bin_dir / ffmpeg_binary_name()
-
 
 def find_ffmpeg_binary() -> str | None:
     """
@@ -59,11 +56,9 @@ def find_ffmpeg_binary() -> str | None:
 
     return None
 
-
 _BTBN_LATEST_API = (
     "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest"
 )
-
 
 def select_btbn_asset_url(
     release_json: dict, suffix: str
@@ -76,7 +71,6 @@ def select_btbn_asset_url(
             return url
     raise RuntimeError(f"No BtbN FFmpeg asset ending with '{suffix}' found")
 
-
 def _fetch_btbn_latest_url(suffix: str) -> str:
     req = urllib.request.Request(
         _BTBN_LATEST_API,
@@ -85,7 +79,6 @@ def _fetch_btbn_latest_url(suffix: str) -> str:
     with urllib.request.urlopen(req, timeout=15) as resp:
         release_json = json.loads(resp.read().decode("utf-8"))
     return select_btbn_asset_url(release_json, suffix)
-
 
 def _download_urls_for_host() -> tuple[str, str]:
     """Return (archive_url, archive_type) for the current OS/arch."""
@@ -103,7 +96,6 @@ def _download_urls_for_host() -> tuple[str, str]:
         return (_fetch_btbn_latest_url(f"{arch_tag}-gpl.tar.xz"), "tar.xz")
 
     raise RuntimeError(f"Unsupported OS for automatic FFmpeg install: {system}")
-
 
 def install_ffmpeg_sync() -> Path:
     """

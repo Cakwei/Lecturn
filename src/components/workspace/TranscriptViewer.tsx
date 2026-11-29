@@ -1,6 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useStore } from "@tanstack/react-store";
-import { Download, Pause, Play, RefreshCw, Search } from "lucide-react";
+import {
+	AlertTriangle,
+	Download,
+	Pause,
+	Play,
+	RefreshCw,
+	Search,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
@@ -8,16 +15,19 @@ import { ExportDialog } from "#/components/workspace/ExportDialog.tsx";
 import { formatTimestamp } from "#/lib/ai/windowing.ts";
 import { lectureApi } from "#/lib/api/client.ts";
 import type { Lecture, TranscriptSegment } from "#/lib/api/types.ts";
+import { platformAdapter } from "#/lib/platform/adapter.ts";
 import { requestSeekMs, workspaceStore } from "#/stores/workspace.ts";
 
 interface TranscriptViewerProps {
 	lecture: Lecture;
 	latestSummaryMarkdown?: string;
+	onOpenSettings?: () => void;
 }
 
 export function TranscriptViewer({
 	lecture,
 	latestSummaryMarkdown,
+	onOpenSettings,
 }: TranscriptViewerProps) {
 	const queryClient = useQueryClient();
 	const currentTimeMs = useStore(workspaceStore, (s) => s.currentTimeMs);
@@ -25,6 +35,8 @@ export function TranscriptViewer({
 	const [searchQuery, setSearchQuery] = useState("");
 	const [visibleCount, setVisibleCount] = useState(150);
 	const [exportOpen, setExportOpen] = useState(false);
+	const [ffmpegMissing, setFfmpegMissing] = useState(false);
+	const [checkingFfmpeg, setCheckingFfmpeg] = useState(false);
 	const activeRef = useRef<HTMLButtonElement>(null);
 	const loadMoreRef = useRef<HTMLDivElement>(null);
 
@@ -73,9 +85,59 @@ export function TranscriptViewer({
 		});
 	}, [lecture.id, lecture.status, progress?.status, queryClient]);
 
+	// Keep the sidebar lecture list in sync if polling detects completion before/without SSE
+	useEffect(() => {
+		const pStatus = progress?.status;
+		if (
+			pStatus &&
+			pStatus !== lecture.status &&
+			(pStatus === "completed" || pStatus === "paused" || pStatus === "failed")
+		) {
+			void queryClient.invalidateQueries({ queryKey: ["lectures"] });
+			void queryClient.invalidateQueries({
+				queryKey: ["segments", lecture.id],
+			});
+		}
+	}, [lecture.id, lecture.status, progress?.status, queryClient]);
+
 	const startMutation = useMutation({
 		mutationFn: () => lectureApi.startTranscription(lecture.id),
-		onSuccess: () => {
+		onMutate: () => {
+			queryClient.setQueryData<Lecture[]>(["lectures"], (prev) =>
+				prev?.map((l) =>
+					l.id === lecture.id
+						? { ...l, status: "transcribing", error_message: null }
+						: l,
+				),
+			);
+			queryClient.setQueryData(
+				["progress", lecture.id],
+				(prev: Record<string, unknown> | undefined) => ({
+					...(prev ?? {
+						lecture_id: lecture.id,
+						total_chunks: 0,
+						completed_chunks: 0,
+						failed_chunks: 0,
+						percent: 0,
+					}),
+					status: "transcribing",
+					error_message: null,
+				}),
+			);
+		},
+		onSuccess: (progressData) => {
+			queryClient.setQueryData(["progress", lecture.id], progressData);
+			queryClient.setQueryData<Lecture[]>(["lectures"], (prev) =>
+				prev?.map((l) =>
+					l.id === lecture.id ? { ...l, status: progressData.status } : l,
+				),
+			);
+			void queryClient.invalidateQueries({
+				queryKey: ["progress", lecture.id],
+			});
+			void queryClient.invalidateQueries({ queryKey: ["lectures"] });
+		},
+		onError: () => {
 			void queryClient.invalidateQueries({
 				queryKey: ["progress", lecture.id],
 			});
@@ -91,6 +153,30 @@ export function TranscriptViewer({
 			});
 		},
 	});
+
+	const handleStartTranscription = async () => {
+		setFfmpegMissing(false);
+		setCheckingFfmpeg(true);
+		try {
+			const localPath = await platformAdapter.checkFfmpegInstalled();
+			if (!localPath) {
+				const caps = await queryClient.fetchQuery({
+					queryKey: ["capabilities", lectureApi.getBaseUrl()],
+					queryFn: () => lectureApi.capabilities(),
+					staleTime: 0,
+				});
+				if (!caps.ffmpeg_available) {
+					setFfmpegMissing(true);
+					return;
+				}
+			}
+		} catch {
+			// If capabilities check fails, let startMutation surface backend error
+		} finally {
+			setCheckingFfmpeg(false);
+		}
+		startMutation.mutate();
+	};
 
 	const activeSegmentId = useMemo(() => {
 		for (const seg of segments) {
@@ -159,8 +245,8 @@ export function TranscriptViewer({
 					) : (
 						<Button
 							size="sm"
-							onClick={() => startMutation.mutate()}
-							disabled={startMutation.isPending}
+							onClick={() => void handleStartTranscription()}
+							disabled={startMutation.isPending || checkingFfmpeg}
 						>
 							{effectiveStatus === "paused" ? (
 								<RefreshCw className="size-3.5" />
@@ -182,6 +268,39 @@ export function TranscriptViewer({
 						</span>
 					)}
 				</div>
+
+				{ffmpegMissing && (
+					<div
+						role="alert"
+						className="flex w-full items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+					>
+						<span className="inline-flex items-center gap-1.5">
+							<AlertTriangle className="size-3.5 shrink-0" />
+							FFmpeg is required to process audio/video before transcribing.
+						</span>
+						<div className="flex items-center gap-1.5">
+							{onOpenSettings && (
+								<Button
+									size="xs"
+									variant="outline"
+									onClick={() => {
+										setFfmpegMissing(false);
+										onOpenSettings();
+									}}
+								>
+									Install FFmpeg
+								</Button>
+							)}
+							<Button
+								size="xs"
+								variant="ghost"
+								onClick={() => setFfmpegMissing(false)}
+							>
+								Dismiss
+							</Button>
+						</div>
+					</div>
+				)}
 
 				<div className="flex items-center gap-2">
 					<div className="relative w-48 sm:w-56">

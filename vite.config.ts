@@ -18,7 +18,14 @@ const config = defineConfig({
 		devtools(),
 		nitro({ rollupConfig: { external: [/^@sentry\//] } }),
 		tailwindcss(),
-		tanstackStart(),
+		tanstackStart({
+			spa: {
+				enabled: true,
+				prerender: {
+					outputPath: "/index.html",
+				},
+			},
+		}),
 		viteReact(),
 	],
 });

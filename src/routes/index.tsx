@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
 import { BookOpen, FileAudio, Library } from "lucide-react";
-import { useEffect, useState } from "react";
+import type * as React from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { LectureSidebar } from "#/components/workspace/LectureSidebar.tsx";
 import { MediaPlayer } from "#/components/workspace/MediaPlayer.tsx";
@@ -18,12 +19,121 @@ import {
 	workspaceStore,
 } from "#/stores/workspace.ts";
 
+const PANE_WIDTHS_STORAGE_KEY = "lecturn.pane_widths_v1";
+const DEFAULT_SIDEBAR_WIDTH = 280;
+const DEFAULT_AI_WIDTH = 400;
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 480;
+const MIN_AI_WIDTH = 280;
+const MAX_AI_WIDTH = 720;
+const MIN_CENTER_WIDTH = 320;
+
+function loadPaneWidths(): { sidebar: number; ai: number } {
+	if (typeof window === "undefined") {
+		return { sidebar: DEFAULT_SIDEBAR_WIDTH, ai: DEFAULT_AI_WIDTH };
+	}
+	try {
+		const raw = window.localStorage.getItem(PANE_WIDTHS_STORAGE_KEY);
+		if (!raw) return { sidebar: DEFAULT_SIDEBAR_WIDTH, ai: DEFAULT_AI_WIDTH };
+		const parsed = JSON.parse(raw) as { sidebar?: number; ai?: number };
+		return {
+			sidebar: Math.min(
+				MAX_SIDEBAR_WIDTH,
+				Math.max(
+					MIN_SIDEBAR_WIDTH,
+					Number(parsed.sidebar) || DEFAULT_SIDEBAR_WIDTH,
+				),
+			),
+			ai: Math.min(
+				MAX_AI_WIDTH,
+				Math.max(MIN_AI_WIDTH, Number(parsed.ai) || DEFAULT_AI_WIDTH),
+			),
+		};
+	} catch {
+		return { sidebar: DEFAULT_SIDEBAR_WIDTH, ai: DEFAULT_AI_WIDTH };
+	}
+}
+
 export const Route = createFileRoute("/")({ component: LectureWorkspace });
 
 function LectureWorkspace() {
 	const activeLectureId = useStore(workspaceStore, (s) => s.activeLectureId);
 	const mobileTab = useStore(workspaceStore, (s) => s.mobileTab);
 	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [paneWidths, setPaneWidths] = useState(loadPaneWidths);
+	const containerRef = useRef<HTMLDivElement>(null);
+
+	const updatePaneWidths = (
+		updater: (prev: { sidebar: number; ai: number }) => {
+			sidebar: number;
+			ai: number;
+		},
+	) => {
+		setPaneWidths((prev) => {
+			const next = updater(prev);
+			if (typeof window !== "undefined") {
+				try {
+					window.localStorage.setItem(
+						PANE_WIDTHS_STORAGE_KEY,
+						JSON.stringify(next),
+					);
+				} catch {
+					// Ignore storage errors
+				}
+			}
+			return next;
+		});
+	};
+
+	const startResize = (
+		side: "left" | "right",
+		e: React.PointerEvent<HTMLDivElement>,
+	) => {
+		e.preventDefault();
+		const startX = e.clientX;
+		const startWidths = paneWidths;
+		const totalWidth =
+			containerRef.current?.clientWidth ??
+			(typeof window !== "undefined" ? window.innerWidth : 1280);
+
+		const onMove = (ev: PointerEvent) => {
+			const dx = ev.clientX - startX;
+			updatePaneWidths(() => {
+				if (side === "left") {
+					const maxAllowed = Math.min(
+						MAX_SIDEBAR_WIDTH,
+						totalWidth - startWidths.ai - MIN_CENTER_WIDTH,
+					);
+					const clamped = Math.max(
+						MIN_SIDEBAR_WIDTH,
+						Math.min(maxAllowed, startWidths.sidebar + dx),
+					);
+					return { ...startWidths, sidebar: clamped };
+				}
+				const maxAllowed = Math.min(
+					MAX_AI_WIDTH,
+					totalWidth - startWidths.sidebar - MIN_CENTER_WIDTH,
+				);
+				const clamped = Math.max(
+					MIN_AI_WIDTH,
+					Math.min(maxAllowed, startWidths.ai - dx),
+				);
+				return { ...startWidths, ai: clamped };
+			});
+		};
+
+		const onUp = () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+		};
+
+		document.body.style.cursor = "col-resize";
+		document.body.style.userSelect = "none";
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+	};
 
 	// Initialize API base URL and Stronghold-encrypted BYOK keys on startup
 	useEffect(() => {
@@ -36,6 +146,12 @@ function LectureWorkspace() {
 	const { data: lectures = [], isLoading } = useQuery({
 		queryKey: ["lectures"],
 		queryFn: () => lectureApi.listLectures(),
+		refetchInterval: (q) => {
+			const hasActive = q.state.data?.some(
+				(l) => l.status === "chunking" || l.status === "transcribing",
+			);
+			return hasActive ? 4000 : false;
+		},
 	});
 
 	// Auto-select first lecture if none active
@@ -91,10 +207,19 @@ function LectureWorkspace() {
 				</Button>
 			</nav>
 
-			{/* Responsive 3-Pane Desktop Grid / Tabbed Mobile View */}
-			<div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)_minmax(360px,440px)]">
+			{/* Responsive 3-Pane Resizable Desktop Flex / Tabbed Mobile View */}
+			<div
+				ref={containerRef}
+				style={
+					{
+						"--sidebar-w": `${paneWidths.sidebar}px`,
+						"--ai-w": `${paneWidths.ai}px`,
+					} as React.CSSProperties
+				}
+				className="flex min-h-0 flex-1 flex-col lg:flex-row"
+			>
 				<div
-					className={`min-h-0 ${mobileTab === "library" ? "block" : "hidden"} lg:block`}
+					className={`min-h-0 w-full lg:w-[var(--sidebar-w)] lg:shrink-0 ${mobileTab === "library" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
 				>
 					<LectureSidebar
 						lectures={lectures}
@@ -103,8 +228,40 @@ function LectureWorkspace() {
 					/>
 				</div>
 
+				{/* Left-Center Resize Handle */}
+				<hr
+					aria-orientation="vertical"
+					aria-label="Resize lecture library"
+					aria-valuenow={paneWidths.sidebar}
+					aria-valuemin={MIN_SIDEBAR_WIDTH}
+					aria-valuemax={MAX_SIDEBAR_WIDTH}
+					tabIndex={0}
+					title="Drag to resize (double-click to reset)"
+					onPointerDown={(e) => startResize("left", e)}
+					onDoubleClick={() =>
+						updatePaneWidths((p) => ({
+							...p,
+							sidebar: DEFAULT_SIDEBAR_WIDTH,
+						}))
+					}
+					onKeyDown={(e) => {
+						if (e.key === "ArrowLeft") {
+							updatePaneWidths((p) => ({
+								...p,
+								sidebar: Math.max(MIN_SIDEBAR_WIDTH, p.sidebar - 16),
+							}));
+						} else if (e.key === "ArrowRight") {
+							updatePaneWidths((p) => ({
+								...p,
+								sidebar: Math.min(MAX_SIDEBAR_WIDTH, p.sidebar + 16),
+							}));
+						}
+					}}
+					className="m-0 hidden h-auto w-1.5 shrink-0 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none lg:block"
+				/>
+
 				<main
-					className={`flex min-h-0 flex-col ${mobileTab === "transcript" ? "flex" : "hidden"} lg:flex`}
+					className={`flex min-h-0 min-w-0 flex-1 flex-col ${mobileTab === "transcript" ? "flex" : "hidden"} lg:flex`}
 				>
 					{activeLecture ? (
 						<>
@@ -122,6 +279,7 @@ function LectureWorkspace() {
 								key={activeLecture.id}
 								lecture={activeLecture}
 								latestSummaryMarkdown={summaries[0]?.content_markdown}
+								onOpenSettings={() => setSettingsOpen(true)}
 							/>
 						</>
 					) : (
@@ -147,8 +305,37 @@ function LectureWorkspace() {
 					)}
 				</main>
 
+				{/* Center-Right Resize Handle */}
+				<hr
+					aria-orientation="vertical"
+					aria-label="Resize summary and Q&A pane"
+					aria-valuenow={paneWidths.ai}
+					aria-valuemin={MIN_AI_WIDTH}
+					aria-valuemax={MAX_AI_WIDTH}
+					tabIndex={0}
+					title="Drag to resize (double-click to reset)"
+					onPointerDown={(e) => startResize("right", e)}
+					onDoubleClick={() =>
+						updatePaneWidths((p) => ({ ...p, ai: DEFAULT_AI_WIDTH }))
+					}
+					onKeyDown={(e) => {
+						if (e.key === "ArrowLeft") {
+							updatePaneWidths((p) => ({
+								...p,
+								ai: Math.min(MAX_AI_WIDTH, p.ai + 16),
+							}));
+						} else if (e.key === "ArrowRight") {
+							updatePaneWidths((p) => ({
+								...p,
+								ai: Math.max(MIN_AI_WIDTH, p.ai - 16),
+							}));
+						}
+					}}
+					className="m-0 hidden h-auto w-1.5 shrink-0 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none lg:block"
+				/>
+
 				<div
-					className={`min-h-0 ${mobileTab === "ai" ? "block" : "hidden"} lg:block`}
+					className={`min-h-0 w-full min-w-80 lg:w-[var(--ai-w)] lg:shrink-0 ${mobileTab === "ai" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
 				>
 					{activeLecture ? (
 						<SummaryAndChatPane lecture={activeLecture} />

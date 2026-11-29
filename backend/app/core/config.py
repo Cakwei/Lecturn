@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 def _default_data_dir() -> Path:
     """Return the OS-standard per-user application data directory."""
-    app_id = "com.lecturetranscribe.desktop"
+    app_id = "com.cakwei.lecturn.desktop"
     system = platform.system()
     if system == "Darwin":
         return Path.home() / "Library" / "Application Support" / app_id

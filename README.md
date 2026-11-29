@@ -1,255 +1,95 @@
-Welcome to your new TanStack Start app!
+<div align="center">
 
-# Getting Started
+# Lecture Transcribe
 
-To run this application:
+**Transcribe, navigate, and summarize 3+ hour lectures with local Whisper and BYOK AI.**
 
-```bash
-npm install
-npm run dev
-```
+[![CI](https://github.com/Cakwei/Lecture-Transcribe/actions/workflows/ci.yml/badge.svg)](https://github.com/Cakwei/Lecture-Transcribe/actions/workflows/ci.yml)
+[![Backend Tests](https://img.shields.io/badge/pytest-12%20passed-2ea44f?style=flat-square&logo=pytest&logoColor=white)](backend/tests)
+[![Frontend Tests](https://img.shields.io/badge/node%20test-4%20passed-2ea44f?style=flat-square&logo=node.js&logoColor=white)](src/lib/ai/__tests__/summarize.test.ts)
+[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white)](src-tauri)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)](backend)
+[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](src)
+[![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)](tsconfig.json)
 
-# Building For Production
+</div>
 
-To build this application for production:
+---
 
-```bash
-npm run build
-```
+## Key Features
 
-## Styling
+- **Built for 3+ Hour Lectures:** Silence-aligned FFmpeg chunking (~8 min segments with overlap) and resumable SQLite job state (pause, resume, and crash recovery without re-transcribing).
+- **Cross-Platform Whisper STT:** Runs on **CUDA GPU** (Windows/Linux), **Apple Silicon MLX** (macOS `arm64`), or **CPU (`int8`)**, with `requirements-stt.txt` auto-detected on `npx tauri build`.
+- **On-Demand FFmpeg Provisioning:** Keeps the app installer small—FFmpeg can be downloaded on demand from **Settings** (`POST /api/system/ffmpeg/install`), and common Homebrew/WinGet paths are auto-detected.
+- **BYOK AI with Stronghold & Local Proxy:** Bring your own API key for **Google Gemini**, **Anthropic Claude**, **OpenAI**, or **Ollama (Local)**. Keys are encrypted per-provider using `tauri-plugin-stronghold` on Desktop (never stored in `localStorage`) and routed through the local FastAPI proxy (`/api/ai/chat`, `/api/ai/test`) to avoid WebView CORS issues.
+- **Hierarchical Map-Reduce Summarization:** Splits multi-hour transcripts into time/word-bounded sections and streams an **Academic Study Guide**, **Executive Brief**, or **Technical Notes**.
+- **Synchronized Workspace & Export:** Range-streamed media player (`206 Partial Content`), drag-and-drop import (with duplicate overwrite/rename/cancel & delete confirmation), lazy-loaded transcript with search & click-to-seek, persisted query cache, timestamp-cited Q&A, and native **Export** dialog (`.md`, `.srt`, `.vtt`, `.txt`).
+- **Desktop Today, Mobile Ready:** Transport-agnostic FastAPI + SSE contract, OS user data directory storage (`com.lecturetranscribe.desktop`), macOS soft-close on "X" / full quit on `Cmd + Q`, and responsive 3-pane-to-mobile-tabs UI.
 
-This project uses [Tailwind CSS](https://tailwindcss.com/) for styling.
-
-### Removing Tailwind CSS
-
-If you prefer not to use Tailwind CSS:
-
-1. Remove the demo pages in `src/routes/demo/`
-2. Replace the Tailwind import in `src/styles.css` with your own styles
-3. Remove `tailwindcss()` from the plugins array in `vite.config.ts`
-4. Remove `@tailwindcss/vite` and `tailwindcss` from `package.json`
-
-## Linting & Formatting
-
-This project uses [Biome](https://biomejs.dev/) for linting and formatting. The following scripts are available:
-
-
-```bash
-npm run lint
-npm run format
-npm run check
-```
-
-
-## Deploy with Nitro
-
-This project uses Nitro as a generic server adapter, so it can run on any Node-compatible host.
-
-```bash
-npm run build
-node .output/server/index.mjs
-```
-
-The build output is a self-contained Node server. To deploy, push the `.output/` directory to your host (Render, Fly.io, your own VPS, etc.) and run the server command above.
-
-For host-specific presets (Vercel, Netlify, Cloudflare, AWS Lambda, etc.) and tuning, see https://v3.nitro.build/deploy.
-
-
-# TanStack Chat Application
-
-Am example chat application built with TanStack Start, TanStack Store, and Claude AI.
-
-## .env Updates
-
-```env
-ANTHROPIC_API_KEY=your_anthropic_api_key
-```
-
-## ✨ Features
-
-### AI Capabilities
-- 🤖 Powered by Claude 3.5 Sonnet 
-- 📝 Rich markdown formatting with syntax highlighting
-- 🎯 Customizable system prompts for tailored AI behavior
-- 🔄 Real-time message updates and streaming responses (coming soon)
-
-### User Experience
-- 🎨 Modern UI with Tailwind CSS and Lucide icons
-- 🔍 Conversation management and history
-- 🔐 Secure API key management
-- 📋 Markdown rendering with code highlighting
-
-### Technical Features
-- 📦 Centralized state management with TanStack Store
-- 🔌 Extensible architecture for multiple AI providers
-- 🛠️ TypeScript for type safety
+---
 
 ## Architecture
 
-### Tech Stack
-- **Frontend Framework**: TanStack Start
-- **Routing**: TanStack Router
-- **State Management**: TanStack Store
-- **Styling**: Tailwind CSS
-- **AI Integration**: Anthropic's Claude API
+| Layer | Stack | Location |
+| :--- | :--- | :--- |
+| **Frontend** | TanStack Start (SPA), React 19, Tailwind CSS v4, `@tanstack/ai`, `streamdown` | [src/](src) |
+| **Desktop Shell** | Tauri v2 (Rust), `tauri-plugin-stronghold`, native export & backend lifecycle | [src-tauri/](src-tauri) |
+| **Backend API** | FastAPI, async SQLAlchemy + SQLite, FFmpeg, Whisper, SSE, BYOK AI proxy | [backend/](backend) |
 
-## Shadcn
+---
 
-Add components using the latest version of [Shadcn](https://ui.shadcn.com/).
+## Quick Start
+
+### 1. Backend (Python `pip` / `venv`)
 
 ```bash
-pnpm dlx shadcn@latest add button
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+# Optional: install platform-appropriate Whisper STT engine
+pip install -r requirements-stt.txt
 ```
 
+### 2. Run Both Backend & Frontend Together
 
-
-## Routing
-
-This project uses [TanStack Router](https://tanstack.com/router) with file-based routing. Routes are managed as files in `src/routes`.
-
-### Adding A Route
-
-To add a new route to your application just add a new file in the `./src/routes` directory.
-
-TanStack will automatically generate the content of the route file for you.
-
-Now that you have two routes you can use a `Link` component to navigate between them.
-
-### Adding Links
-
-To use SPA (Single Page Application) navigation you will need to import the `Link` component from `@tanstack/react-router`.
-
-```tsx
-import { Link } from "@tanstack/react-router";
+```bash
+npm install
+npm run dev:all      # Starts FastAPI (8765) + Vite (3000) via concurrently
 ```
 
-Then anywhere in your JSX you can use it like so:
+Or run Tauri Desktop:
 
-```tsx
-<Link to="/about">About</Link>
+```bash
+npx tauri dev        # Tauri desktop window
+npx tauri build      # Builds SPA index.html, provisions backend/.venv, and packages app
 ```
 
-This will create a link that will navigate to the `/about` route.
+### 3. Self-Hosted Docker (LAN / Remote / Mobile Backend)
 
-More information on the `Link` component can be found in the [Link documentation](https://tanstack.com/router/v1/docs/framework/react/api/router/linkComponent).
-
-### Using A Layout
-
-In the File Based Routing setup the layout is located in `src/routes/__root.tsx`. Anything you add to the root route will appear in all the routes. The route content will appear in the JSX where you render `{children}` in the `shellComponent`.
-
-Here is an example layout that includes a header:
-
-```tsx
-import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
-
-export const Route = createRootRoute({
-  head: () => ({
-    meta: [
-      { charSet: 'utf-8' },
-      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: 'My App' },
-    ],
-  }),
-  shellComponent: ({ children }) => (
-    <html lang="en">
-      <head>
-        <HeadContent />
-      </head>
-      <body>
-        <header>
-          <nav>
-            <Link to="/">Home</Link>
-            <Link to="/about">About</Link>
-          </nav>
-        </header>
-        {children}
-        <Scripts />
-      </body>
-    </html>
-  ),
-})
+```bash
+cd backend
+docker compose up --build -d
 ```
 
-More information on layouts can be found in the [Layouts documentation](https://tanstack.com/router/latest/docs/framework/react/guide/routing-concepts#layouts).
+Point any Desktop or future Mobile client to `http://<server-ip>:8765` in **Settings**.
 
-## Server Functions
+---
 
-TanStack Start provides server functions that allow you to write server-side code that seamlessly integrates with your client components.
+## Running Tests & Checks
 
-```tsx
-import { createServerFn } from '@tanstack/react-start'
+```bash
+# Backend tests (12 passed)
+backend/.venv/bin/pytest -v
 
-const getServerTime = createServerFn({
-  method: 'GET',
-}).handler(async () => {
-  return new Date().toISOString()
-})
+# Frontend summarization tests (4 passed)
+node --test src/lib/ai/__tests__/summarize.test.ts
 
-// Use in a component
-function MyComponent() {
-  const [time, setTime] = useState('')
-  
-  useEffect(() => {
-    getServerTime().then(setTime)
-  }, [])
-  
-  return <div>Server time: {time}</div>
-}
+# Lint & TypeScript
+npx biome check src/components/workspace src/stores src/lib/ai src/lib/api src/lib/export src/lib/platform src/routes/index.tsx src/integrations/tanstack-query/root-provider.tsx
+npx tsc --noEmit
+
+# Rust / Tauri check
+cd src-tauri && cargo check
 ```
-
-## API Routes
-
-You can create API routes by using the `server` property in your route definitions:
-
-```tsx
-import { createFileRoute } from '@tanstack/react-router'
-import { json } from '@tanstack/react-start'
-
-export const Route = createFileRoute('/api/hello')({
-  server: {
-    handlers: {
-      GET: () => json({ message: 'Hello, World!' }),
-    },
-  },
-})
-```
-
-## Data Fetching
-
-There are multiple ways to fetch data in your application. You can use TanStack Query to fetch data from a server. But you can also use the `loader` functionality built into TanStack Router to load the data for a route before it's rendered.
-
-For example:
-
-```tsx
-import { createFileRoute } from '@tanstack/react-router'
-
-export const Route = createFileRoute('/people')({
-  loader: async () => {
-    const response = await fetch('https://swapi.dev/api/people')
-    return response.json()
-  },
-  component: PeopleComponent,
-})
-
-function PeopleComponent() {
-  const data = Route.useLoaderData()
-  return (
-    <ul>
-      {data.results.map((person) => (
-        <li key={person.name}>{person.name}</li>
-      ))}
-    </ul>
-  )
-}
-```
-
-Loaders simplify your data fetching logic dramatically. Check out more information in the [Loader documentation](https://tanstack.com/router/latest/docs/framework/react/guide/data-loading#loader-parameters).
-
-
-
-# Learn More
-
-You can learn more about all of the offerings from TanStack in the [TanStack documentation](https://tanstack.com).
-
-For TanStack Start specific documentation, visit [TanStack Start](https://tanstack.com/start).

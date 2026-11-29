@@ -8,7 +8,10 @@ import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import { type AiProviderId, DEFAULT_MODELS } from "#/lib/ai/providers.ts";
 import { lectureApi } from "#/lib/api/client.ts";
-import { platformAdapter } from "#/lib/platform/adapter.ts";
+import {
+	type FfmpegInstallProgress,
+	platformAdapter,
+} from "#/lib/platform/adapter.ts";
 import { updateAiSettings, workspaceStore } from "#/stores/workspace.ts";
 
 interface SettingsDialogProps {
@@ -32,6 +35,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 		storedAi.apiKeys,
 	);
 	const [ollamaHost, setOllamaHost] = useState(storedAi.ollamaHost);
+	const [ffmpegProgress, setFfmpegProgress] =
+		useState<FfmpegInstallProgress | null>(null);
 	const [testStatus, setTestStatus] = useState<{
 		ok: boolean;
 		message: string;
@@ -89,17 +94,53 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 		data: capabilities,
 		isLoading: capsLoading,
 		isError: capsError,
+		refetch: refetchCaps,
 	} = useQuery({
 		queryKey: ["capabilities", serverUrl],
 		queryFn: () => lectureApi.capabilities(),
 		enabled: open,
+		staleTime: 0,
 		retry: false,
 	});
 
+	const { data: localFfmpegPath, refetch: refetchLocalFfmpeg } = useQuery({
+		queryKey: ["local-ffmpeg"],
+		queryFn: () => platformAdapter.checkFfmpegInstalled(),
+		enabled: open && platformAdapter.kind === "tauri-desktop",
+		staleTime: 0,
+	});
+
+	useEffect(() => {
+		if (!open) return;
+		void refetchCaps();
+		if (platformAdapter.kind === "tauri-desktop") {
+			void refetchLocalFfmpeg();
+		}
+	}, [open, refetchCaps, refetchLocalFfmpeg]);
+
+	const ffmpegReady = Boolean(
+		capabilities?.ffmpeg_available || localFfmpegPath,
+	);
+
 	const installFfmpegMutation = useMutation({
-		mutationFn: () => lectureApi.installFfmpeg(),
+		mutationFn: async () => {
+			setFfmpegProgress({
+				stage: "starting",
+				downloaded_bytes: 0,
+				total_bytes: 0,
+				percent: 0,
+			});
+			const nativeRes = await platformAdapter.installFfmpeg((progress) => {
+				setFfmpegProgress(progress);
+			});
+			return nativeRes ?? lectureApi.installFfmpeg();
+		},
 		onSuccess: () => {
 			void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
+			void queryClient.invalidateQueries({ queryKey: ["local-ffmpeg"] });
+		},
+		onSettled: () => {
+			setFfmpegProgress(null);
 		},
 	});
 
@@ -189,36 +230,114 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 					/>
 					{capsLoading ? (
 						<div className="h-9 animate-pulse rounded-md bg-muted/60" />
-					) : capsError ? (
-						<p className="text-xs text-destructive">
-							Cannot reach backend at {serverUrl}. Start FastAPI or check URL.
-						</p>
-					) : capabilities ? (
-						<div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
-							<span>
-								{capabilities.os_name} ({capabilities.arch}) • Device:{" "}
-								<strong>{capabilities.recommended_device}</strong>
-							</span>
-							{capabilities.ffmpeg_available ? (
-								<span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-									<CheckCircle2 className="size-3.5" />
-									FFmpeg Ready
-								</span>
-							) : (
-								<Button
-									type="button"
-									size="xs"
-									variant="outline"
-									disabled={installFfmpegMutation.isPending}
-									onClick={() => installFfmpegMutation.mutate()}
-								>
-									<Download className="size-3" />
-									{installFfmpegMutation.isPending
-										? "Installing FFmpeg..."
-										: "Install FFmpeg"}
-								</Button>
+					) : (
+						<div className="space-y-2">
+							{capsError ? (
+								<p className="text-xs text-destructive">
+									Cannot reach backend at {serverUrl}. Start FastAPI or check
+									URL.
+								</p>
+							) : null}
+							{(capabilities || platformAdapter.kind === "tauri-desktop") && (
+								<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<span>
+											{capabilities
+												? `${capabilities.os_name} (${capabilities.arch}) • Device: `
+												: "Local Desktop Runtime • "}
+											{capabilities ? (
+												<strong>{capabilities.recommended_device}</strong>
+											) : (
+												"FFmpeg Check"
+											)}
+										</span>
+										{ffmpegReady ? (
+											<span
+												className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400"
+												title={
+													capabilities?.ffmpeg_path ??
+													localFfmpegPath ??
+													undefined
+												}
+											>
+												<CheckCircle2 className="size-3.5" />
+												FFmpeg Ready
+											</span>
+										) : (
+											<Button
+												type="button"
+												size="xs"
+												variant="outline"
+												disabled={installFfmpegMutation.isPending}
+												onClick={() => installFfmpegMutation.mutate()}
+											>
+												<Download className="size-3" />
+												{installFfmpegMutation.isPending
+													? "Installing FFmpeg..."
+													: "Install FFmpeg"}
+											</Button>
+										)}
+									</div>
+
+									{installFfmpegMutation.isPending && (
+										<div className="space-y-1">
+											<div className="flex items-center justify-between text-[11px] text-muted-foreground">
+												<span>
+													{ffmpegProgress?.stage === "unpacking"
+														? "Unpacking FFmpeg..."
+														: ffmpegProgress?.stage === "downloading"
+															? `Downloading FFmpeg${
+																	ffmpegProgress.percent !== null
+																		? ` (${ffmpegProgress.percent}%)`
+																		: "..."
+																}`
+															: "Preparing FFmpeg download..."}
+												</span>
+												{ffmpegProgress && ffmpegProgress.total_bytes > 0 ? (
+													<span>
+														{(
+															ffmpegProgress.downloaded_bytes /
+															(1024 * 1024)
+														).toFixed(1)}{" "}
+														/{" "}
+														{(
+															ffmpegProgress.total_bytes /
+															(1024 * 1024)
+														).toFixed(1)}{" "}
+														MB
+													</span>
+												) : null}
+											</div>
+											<div
+												role="progressbar"
+												aria-label="FFmpeg installation progress"
+												aria-valuemin={0}
+												aria-valuemax={100}
+												aria-valuenow={ffmpegProgress?.percent ?? undefined}
+												className="h-1.5 w-full overflow-hidden rounded-full bg-background/80"
+											>
+												{ffmpegProgress?.percent !== null &&
+												ffmpegProgress?.percent !== undefined ? (
+													<div
+														className="h-full bg-primary transition-[width] duration-150"
+														style={{ width: `${ffmpegProgress.percent}%` }}
+													/>
+												) : (
+													<div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />
+												)}
+											</div>
+										</div>
+									)}
+								</div>
 							)}
 						</div>
+					)}
+					{installFfmpegMutation.isError ? (
+						<p className="text-xs text-destructive">
+							{installFfmpegMutation.error instanceof Error
+								? installFfmpegMutation.error.message
+								: "Failed to install FFmpeg"}
+						</p>
 					) : null}
 				</div>
 

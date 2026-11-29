@@ -1,0 +1,14 @@
+services:
+  lecture-transcribe-api:
+    build: .
+    ports:
+      - "8765:8765"
+    volumes:
+      - lecture_data:/app/data
+    environment:
+      - LECTURE_TRANSCRIBE_WHISPER_MODEL=large-v3-turbo
+      - LECTURE_TRANSCRIBE_WHISPER_DEVICE=auto
+    restart: unless-stopped
+
+volumes:
+  lecture_data:

@@ -70,6 +70,11 @@ async def start_transcription(
         )
 
     req = payload or TranscribeRequest()
+    if lecture.status not in ("chunking", "transcribing"):
+        lecture.status = "transcribing"
+        lecture.error_message = None
+        await db.commit()
+
     await job_manager.start(
         lecture_id=lecture_id,
         model_name=req.model,

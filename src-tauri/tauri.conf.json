@@ -1,22 +1,25 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "lecture-transcribe",
+  "productName": "Lecturn",
   "version": "0.1.0",
-  "identifier": "com.tauri.dev",
+  "identifier": "com.cakwei.lecturn.desktop",
   "build": {
-    "frontendDist": "../output/public",
+    "frontendDist": "../.output/public",
     "devUrl": "http://localhost:3000",
     "beforeDevCommand": "npm run dev",
-    "beforeBuildCommand": "npm run build"
+    "beforeBuildCommand": "npm run build:tauri"
   },
   "app": {
     "windows": [
       {
-        "title": "lecture-transcribe",
-        "width": 800,
-        "height": 600,
+        "title": "Lecturn",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 375,
+        "minHeight": 600,
         "resizable": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {

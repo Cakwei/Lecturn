@@ -16,3 +16,9 @@ backend/data/
 __pycache__/
 *.pyc
 .pytest_cache/
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.hold
+stronghold_salt.txt

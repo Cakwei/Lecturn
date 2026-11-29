@@ -2,6 +2,13 @@
  * Platform abstraction layer so the same React/TanStack core runs on
  * Tauri Desktop today and Tauri Mobile / React Native in the future.
  */
+export interface FfmpegInstallProgress {
+	stage: "starting" | "downloading" | "unpacking" | "done";
+	downloaded_bytes: number;
+	total_bytes: number;
+	percent: number | null;
+}
+
 export interface PlatformAdapter {
 	readonly kind: "tauri-desktop" | "web-or-mobile";
 	getApiBaseUrl(): Promise<string>;
@@ -15,6 +22,10 @@ export interface PlatformAdapter {
 	): Promise<string>;
 	getSecret(key: string): Promise<string | null>;
 	setSecret(key: string, value: string): Promise<void>;
+	checkFfmpegInstalled(): Promise<string | null>;
+	installFfmpeg(
+		onProgress?: (progress: FfmpegInstallProgress) => void,
+	): Promise<{ status: string; ffmpeg_path: string } | null>;
 }
 
 const API_URL_STORAGE_KEY = "lecture_transcribe.api_base_url";
@@ -162,6 +173,48 @@ export const platformAdapter: PlatformAdapter = {
 			} else {
 				window.sessionStorage.removeItem(`${WEB_SECRET_PREFIX}${key}`);
 			}
+		}
+	},
+
+	async checkFfmpegInstalled(): Promise<string | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		try {
+			return await tauri.invoke<string | null>("check_ffmpeg_installed");
+		} catch {
+			return null;
+		}
+	},
+
+	async installFfmpeg(
+		onProgress?: (progress: FfmpegInstallProgress) => void,
+	): Promise<{
+		status: string;
+		ffmpeg_path: string;
+	} | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+
+		let unlisten: (() => void) | null = null;
+		if (onProgress) {
+			try {
+				const { listen } = await import("@tauri-apps/api/event");
+				unlisten = await listen<FfmpegInstallProgress>(
+					"ffmpeg-install-progress",
+					(event) => {
+						onProgress(event.payload);
+					},
+				);
+			} catch {
+				// Ignore event subscription failure; command still runs
+			}
+		}
+
+		try {
+			const ffmpeg_path = await tauri.invoke<string>("install_ffmpeg");
+			return { status: "installed", ffmpeg_path };
+		} finally {
+			unlisten?.();
 		}
 	},
 };
