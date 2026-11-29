@@ -7,6 +7,22 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 struct BackendProcess(Mutex<Option<Child>>);
 struct ApprovedExportDirs(Mutex<Vec<PathBuf>>);
 
+#[derive(Clone, serde::Serialize)]
+struct BackendStatus {
+  stage: String, // "idle" | "installing" | "starting" | "running" | "error"
+  message: String,
+}
+
+struct BackendStatusState(Mutex<BackendStatus>);
+
+fn set_backend_status(app: &AppHandle, stage: &str, message: impl Into<String>) {
+  let state = app.state::<BackendStatusState>();
+  if let Ok(mut guard) = state.0.lock() {
+    guard.stage = stage.to_string();
+    guard.message = message.into();
+  }
+}
+
 #[derive(serde::Serialize)]
 struct StrongholdVaultConfig {
   vault_path: String,
@@ -41,9 +57,10 @@ fn venv_python_path(venv_dir: &std::path::Path) -> PathBuf {
 fn find_system_python() -> Option<PathBuf> {
   #[cfg(not(target_os = "windows"))]
   let candidates = [
-    "python3",
     "/opt/homebrew/bin/python3",
     "/usr/local/bin/python3",
+    "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
+    "python3",
     "/usr/bin/python3",
     "python",
   ];
@@ -51,33 +68,44 @@ fn find_system_python() -> Option<PathBuf> {
   let candidates = ["python", "python3"];
 
   for c in candidates {
-    let ok = Command::new(c)
-      .arg("--version")
-      .output()
-      .map(|o| o.status.success())
-      .unwrap_or(false);
-    if ok {
-      return Some(PathBuf::from(c));
+    let out = Command::new(c)
+      .args([
+        "-c",
+        "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}'); sys.exit(0 if sys.version_info >= (3, 10) else 1)",
+      ])
+      .output();
+    if let Ok(o) = out {
+      if o.status.success() {
+        return Some(PathBuf::from(c));
+      }
     }
   }
   None
 }
 
 fn ensure_packaged_venv(
+  app: &AppHandle,
   backend_dir: &std::path::Path,
   app_data_dir: &std::path::Path,
-) -> Option<PathBuf> {
+  log_path: &std::path::Path,
+) -> Result<PathBuf, String> {
   let venv_dir = app_data_dir.join("backend-venv");
   let py_path = venv_python_path(&venv_dir);
 
   if !py_path.is_file() {
-    let sys_py = find_system_python()?;
-    let status = Command::new(sys_py)
+    set_backend_status(app, "installing", "Creating Python environment...");
+    let sys_py = find_system_python().ok_or_else(|| {
+      "Python 3.10+ not found. Please install Python 3.10+ (e.g. via Homebrew or python.org)."
+        .to_string()
+    })?;
+    let out = Command::new(&sys_py)
       .args(["-m", "venv", &venv_dir.to_string_lossy()])
-      .status()
-      .ok()?;
-    if !status.success() {
-      return None;
+      .output()
+      .map_err(|e| format!("Failed to run {}: {e}", sys_py.display()))?;
+    if !out.status.success() {
+      let err = String::from_utf8_lossy(&out.stderr);
+      let _ = std::fs::write(log_path, err.as_bytes());
+      return Err(format!("Failed to create Python venv: {err}"));
     }
   }
 
@@ -88,6 +116,11 @@ fn ensure_packaged_venv(
     .unwrap_or(false);
 
   if !has_uvicorn {
+    set_backend_status(
+      app,
+      "installing",
+      "Installing backend & Whisper dependencies (first launch may take a few minutes)...",
+    );
     let req = backend_dir.join("requirements.txt");
     let req_stt = backend_dir.join("requirements-stt.txt");
     let mut pip_args = vec![
@@ -101,32 +134,56 @@ fn ensure_packaged_venv(
       pip_args.push("-r".to_string());
       pip_args.push(req_stt.to_string_lossy().to_string());
     }
-    let status = Command::new(&py_path).args(&pip_args).status().ok()?;
-    if !status.success() {
-      return None;
+    let out = Command::new(&py_path)
+      .args(&pip_args)
+      .output()
+      .map_err(|e| format!("Failed to run pip: {e}"))?;
+    if !out.status.success() {
+      let err = String::from_utf8_lossy(&out.stderr);
+      let _ = std::fs::write(log_path, err.as_bytes());
+      return Err(format!("pip install failed (see {}): {err}", log_path.display()));
     }
   }
 
-  Some(py_path)
+  Ok(py_path)
 }
 
 fn spawn_local_backend(app: &AppHandle) -> Option<Child> {
   // If a backend is already running on 127.0.0.1:8765, reuse it
   if TcpStream::connect("127.0.0.1:8765").is_ok() {
+    set_backend_status(app, "running", "Connected to local backend");
     return None;
   }
 
-  let backend_dir = find_backend_dir(app)?;
-  let app_data_dir = app.path().app_data_dir().ok()?;
+  let Some(backend_dir) = find_backend_dir(app) else {
+    set_backend_status(
+      app,
+      "error",
+      "Bundled backend directory not found in app resources.",
+    );
+    return None;
+  };
+  let Ok(app_data_dir) = app.path().app_data_dir() else {
+    set_backend_status(app, "error", "Could not resolve app data directory.");
+    return None;
+  };
   let _ = std::fs::create_dir_all(&app_data_dir);
+  let log_path = app_data_dir.join("backend.log");
 
   let dev_py = venv_python_path(&backend_dir.join(".venv"));
   let py_path = if dev_py.is_file() {
     dev_py
   } else {
-    ensure_packaged_venv(&backend_dir, &app_data_dir)?
+    match ensure_packaged_venv(app, &backend_dir, &app_data_dir, &log_path) {
+      Ok(p) => p,
+      Err(msg) => {
+        set_backend_status(app, "error", msg);
+        return None;
+      }
+    }
   };
 
+  set_backend_status(app, "starting", "Starting FastAPI backend...");
   let mut cmd = Command::new(py_path);
   cmd
     .args([
@@ -141,7 +198,35 @@ fn spawn_local_backend(app: &AppHandle) -> Option<Child> {
     .current_dir(backend_dir)
     .env("LECTURE_TRANSCRIBE_DATA_DIR", app_data_dir);
 
-  cmd.spawn().ok()
+  if let Ok(log_file) = std::fs::File::create(&log_path) {
+    if let Ok(err_file) = log_file.try_clone() {
+      cmd.stdout(log_file);
+      cmd.stderr(err_file);
+    }
+  }
+
+  match cmd.spawn() {
+    Ok(child) => {
+      set_backend_status(app, "running", "Backend started");
+      Some(child)
+    }
+    Err(e) => {
+      set_backend_status(app, "error", format!("Failed to spawn uvicorn: {e}"));
+      None
+    }
+  }
+}
+
+#[tauri::command]
+fn get_backend_status(state: tauri::State<'_, BackendStatusState>) -> BackendStatus {
+  state
+    .0
+    .lock()
+    .map(|g| g.clone())
+    .unwrap_or(BackendStatus {
+      stage: "error".to_string(),
+      message: "Backend state unavailable".to_string(),
+    })
 }
 
 fn generate_random_hex_key() -> Result<String, String> {
@@ -543,13 +628,18 @@ pub fn run() {
   let app = tauri::Builder::default()
     .manage(BackendProcess(Mutex::new(None)))
     .manage(ApprovedExportDirs(Mutex::new(Vec::new())))
+    .manage(BackendStatusState(Mutex::new(BackendStatus {
+      stage: "idle".to_string(),
+      message: String::new(),
+    })))
     .invoke_handler(tauri::generate_handler![
       get_stronghold_vault_config,
       get_default_export_dir,
       pick_export_directory,
       save_export_file,
       check_ffmpeg_installed,
-      install_ffmpeg
+      install_ffmpeg,
+      get_backend_status
     ])
     .setup(|app| {
       if cfg!(debug_assertions) {

@@ -9,6 +9,11 @@ export interface FfmpegInstallProgress {
 	percent: number | null;
 }
 
+export interface BackendStatus {
+	stage: "idle" | "installing" | "starting" | "running" | "error";
+	message: string;
+}
+
 export interface PlatformAdapter {
 	readonly kind: "tauri-desktop" | "web-or-mobile";
 	getApiBaseUrl(): Promise<string>;
@@ -26,6 +31,7 @@ export interface PlatformAdapter {
 	installFfmpeg(
 		onProgress?: (progress: FfmpegInstallProgress) => void,
 	): Promise<{ status: string; ffmpeg_path: string } | null>;
+	getBackendStatus(): Promise<BackendStatus | null>;
 }
 
 const API_URL_STORAGE_KEY = "lecture_transcribe.api_base_url";
@@ -209,6 +215,16 @@ export const platformAdapter: PlatformAdapter = {
 			return { status: "installed", ffmpeg_path };
 		} finally {
 			unlisten?.();
+		}
+	},
+
+	async getBackendStatus(): Promise<BackendStatus | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		try {
+			return await tauri.invoke<BackendStatus>("get_backend_status");
+		} catch {
+			return null;
 		}
 	},
 };

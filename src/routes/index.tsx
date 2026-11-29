@@ -159,17 +159,37 @@ function LectureWorkspace() {
 		void hydrateAiSecrets();
 	}, []);
 
-	const { data: lectures = [], isLoading } = useQuery({
+	const {
+		data: lectures = [],
+		isLoading,
+		isError: lecturesError,
+		refetch: refetchLectures,
+	} = useQuery({
 		queryKey: ["lectures"],
 		queryFn: () => lectureApi.listLectures(),
 		enabled: baseUrlReady,
 		refetchInterval: (q) => {
+			if (q.state.status === "error") return 3000;
 			const hasActive = q.state.data?.some(
 				(l) => l.status === "chunking" || l.status === "transcribing",
 			);
 			return hasActive ? 4000 : false;
 		},
 	});
+
+	const { data: backendStatus } = useQuery({
+		queryKey: ["tauri-backend-status"],
+		queryFn: () => platformAdapter.getBackendStatus(),
+		enabled:
+			baseUrlReady && platformAdapter.kind === "tauri-desktop" && lecturesError,
+		refetchInterval: 2000,
+	});
+
+	useEffect(() => {
+		if (backendStatus?.stage === "running" && lecturesError) {
+			void refetchLectures();
+		}
+	}, [backendStatus?.stage, lecturesError, refetchLectures]);
 
 	// Auto-select first lecture if none active
 	useEffect(() => {
@@ -193,6 +213,18 @@ function LectureWorkspace() {
 
 	return (
 		<div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+			{lecturesError && backendStatus && backendStatus.stage !== "running" && (
+				<output
+					className={`block border-b px-4 py-2 text-xs ${
+						backendStatus.stage === "error"
+							? "border-destructive/40 bg-destructive/10 text-destructive"
+							: "border-primary/30 bg-primary/10 text-primary"
+					}`}
+				>
+					{backendStatus.message || "Starting local backend..."}
+				</output>
+			)}
+
 			{/* Mobile Tab Switcher (hidden on lg+ desktop 3-pane layout) */}
 			<nav
 				aria-label="Workspace sections"
