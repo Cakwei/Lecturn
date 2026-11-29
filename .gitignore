@@ -12,6 +12,7 @@ dist-ssr
 __unconfig*
 todos.json
 backend/.venv/
+backend/.dist_app/
 backend/data/
 __pycache__/
 *.pyc
