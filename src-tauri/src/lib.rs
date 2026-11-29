@@ -72,6 +72,17 @@ fn venv_python_path(venv_dir: &std::path::Path) -> PathBuf {
   }
 }
 
+fn hide_windows_console(cmd: &mut Command) {
+  #[cfg(target_os = "windows")]
+  {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+  }
+  #[cfg(not(target_os = "windows"))]
+  let _ = cmd;
+}
+
 fn find_system_python() -> Option<PathBuf> {
   #[cfg(not(target_os = "windows"))]
   let candidates = [
@@ -86,12 +97,13 @@ fn find_system_python() -> Option<PathBuf> {
   let candidates = ["python", "python3"];
 
   for c in candidates {
-    let out = Command::new(c)
-      .args([
-        "-c",
-        "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}'); sys.exit(0 if sys.version_info >= (3, 10) else 1)",
-      ])
-      .output();
+    let mut cmd = Command::new(c);
+    cmd.args([
+      "-c",
+      "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}'); sys.exit(0 if sys.version_info >= (3, 10) else 1)",
+    ]);
+    hide_windows_console(&mut cmd);
+    let out = cmd.output();
     if let Ok(o) = out {
       if o.status.success() {
         return Some(PathBuf::from(c));
@@ -240,6 +252,7 @@ fn spawn_local_backend(app: &AppHandle) -> Option<Child> {
     ])
     .current_dir(backend_dir)
     .env("LECTURE_TRANSCRIBE_DATA_DIR", app_data_dir);
+  hide_windows_console(&mut cmd);
 
   if let Ok(log_file) = std::fs::File::create(&log_path) {
     if let Ok(err_file) = log_file.try_clone() {

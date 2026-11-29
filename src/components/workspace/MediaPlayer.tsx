@@ -11,6 +11,9 @@ import {
 	RotateCw,
 	Video,
 	VideoOff,
+	Volume1,
+	Volume2,
+	VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
@@ -25,6 +28,13 @@ interface MediaPlayerProps {
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
 const VIDEO_EXT_RE = /\.(mp4|mkv|mov|webm|m4v|avi)$/i;
+const VOLUME_STORAGE_KEY = "lecturn.volume_pct_v1";
+
+function loadVolumePct(): number {
+	if (typeof window === "undefined") return 100;
+	const raw = Number(window.localStorage.getItem(VOLUME_STORAGE_KEY));
+	return Number.isFinite(raw) ? Math.min(200, Math.max(0, raw)) : 100;
+}
 
 export function MediaPlayer({ lecture }: MediaPlayerProps) {
 	const mediaRef = useRef<HTMLMediaElement>(null);
@@ -43,6 +53,55 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 	const [showVideo, setShowVideo] = useState(true);
 	const [showSubtitles, setShowSubtitles] = useState(true);
 	const [isFullscreen, setIsFullscreen] = useState(false);
+	const [volumePct, setVolumePct] = useState(loadVolumePct);
+	const prevVolumeRef = useRef(100);
+	const audioCtxRef = useRef<AudioContext | null>(null);
+	const gainNodeRef = useRef<GainNode | null>(null);
+	const sourceConnectedRef = useRef(false);
+
+	const ensureAudioGain = useCallback(() => {
+		const el = mediaRef.current;
+		if (!el || typeof window === "undefined") return;
+		if (!sourceConnectedRef.current) {
+			try {
+				const Ctx =
+					window.AudioContext ||
+					(window as unknown as { webkitAudioContext: typeof AudioContext })
+						.webkitAudioContext;
+				if (!Ctx) return;
+				const ctx = new Ctx();
+				const src = ctx.createMediaElementSource(el);
+				const gain = ctx.createGain();
+				src.connect(gain);
+				gain.connect(ctx.destination);
+				audioCtxRef.current = ctx;
+				gainNodeRef.current = gain;
+				sourceConnectedRef.current = true;
+			} catch {
+				// Fallback to native 0-100% element volume if Web Audio is unavailable
+				return;
+			}
+		}
+		if (audioCtxRef.current?.state === "suspended") {
+			void audioCtxRef.current.resume().catch(() => {});
+		}
+		if (gainNodeRef.current) {
+			el.volume = 1;
+			gainNodeRef.current.gain.value = volumePct / 100;
+		}
+	}, [volumePct]);
+
+	useEffect(() => {
+		const el = mediaRef.current;
+		if (gainNodeRef.current) {
+			gainNodeRef.current.gain.value = volumePct / 100;
+		} else if (el) {
+			el.volume = Math.min(1, volumePct / 100);
+		}
+		if (typeof window !== "undefined") {
+			window.localStorage.setItem(VOLUME_STORAGE_KEY, String(volumePct));
+		}
+	}, [volumePct]);
 
 	const { data: segments = [] } = useQuery({
 		queryKey: ["segments", lecture.id],
@@ -199,8 +258,12 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 
 	const sharedMediaProps = {
 		src: mediaUrl,
+		crossOrigin: "anonymous" as const,
 		preload: "metadata" as const,
-		onPlay: () => setIsPlaying(true),
+		onPlay: () => {
+			ensureAudioGain();
+			setIsPlaying(true);
+		},
 		onPause: () => setIsPlaying(false),
 		onCanPlay: () => {
 			retryCountRef.current = 0;
@@ -354,6 +417,51 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 					</Button>
 				</>
 			)}
+
+			<div className="flex items-center gap-1.5">
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					onClick={() => {
+						if (volumePct > 0) {
+							prevVolumeRef.current = volumePct;
+							setVolumePct(0);
+						} else {
+							setVolumePct(prevVolumeRef.current || 100);
+						}
+					}}
+					title={volumePct === 0 ? "Unmute" : "Mute"}
+					aria-label={volumePct === 0 ? "Unmute" : "Mute"}
+				>
+					{volumePct === 0 ? (
+						<VolumeX className="size-3.5" />
+					) : volumePct <= 100 ? (
+						<Volume1 className="size-3.5" />
+					) : (
+						<Volume2 className="size-3.5 text-primary" />
+					)}
+				</Button>
+				<input
+					type="range"
+					min={0}
+					max={200}
+					step={5}
+					value={volumePct}
+					aria-label="Volume (0% to 200%)"
+					onChange={(e) => {
+						ensureAudioGain();
+						setVolumePct(Number(e.target.value));
+					}}
+					className="h-1.5 w-16 cursor-pointer accent-primary"
+				/>
+				<span
+					className={`w-9 font-mono text-[11px] ${
+						isFullscreen ? "text-white/80" : "text-muted-foreground"
+					}`}
+				>
+					{volumePct}%
+				</span>
+			</div>
 
 			<Button
 				variant="outline"
