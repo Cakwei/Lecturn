@@ -1,8 +1,10 @@
+import asyncio
 import json
 import mimetypes
+import shutil
 from pathlib import Path
 from typing import Annotated
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import aiofiles
 from fastapi import (
@@ -34,6 +36,10 @@ router = APIRouter(prefix="/api/lectures", tags=["lectures"])
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024  # 10 GiB
+MAX_CHUNK_BYTES = 64 * 1024 * 1024  # 64 MiB
+_upload_locks: dict[str, asyncio.Lock] = {}
+
 
 def _safe_filename(name: str) -> str:
     return Path(name).name or "lecture.bin"
@@ -64,6 +70,13 @@ async def upload_lecture(
     async with aiofiles.open(dest_path, "wb") as out:
         while chunk := await file.read(1024 * 1024):
             total_bytes += len(chunk)
+            if total_bytes > MAX_UPLOAD_BYTES:
+                await out.close()
+                dest_path.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Uploaded file exceeds maximum allowed size",
+                )
             await out.write(chunk)
 
     mime_type = (
@@ -92,7 +105,7 @@ async def upload_lecture(
 @router.post("/uploads/init", response_model=ChunkUploadResponse)
 async def init_chunked_upload(
     filename: Annotated[str, Form(...)],
-    total_bytes: Annotated[int, Form(..., gt=0)],
+    total_bytes: Annotated[int, Form(..., gt=0, le=MAX_UPLOAD_BYTES)],
     title: Annotated[str, Form(...)],
     course: Annotated[str | None, Form()] = None,
     language: Annotated[str | None, Form()] = None,
@@ -130,73 +143,98 @@ async def init_chunked_upload(
 
 @router.patch("/uploads/{upload_id}", response_model=ChunkUploadResponse)
 async def append_upload_chunk(
-    upload_id: str,
+    upload_id: UUID,
     offset: Annotated[int, Form(..., ge=0)],
     chunk: Annotated[UploadFile, File(...)],
     db: DbDep,
 ) -> ChunkUploadResponse:
     """Append a byte chunk at `offset`; finalizes the Lecture once all bytes arrive."""
-    session_dir = settings.uploads_dir / upload_id
-    meta_path = session_dir / "meta.json"
-    part_path = session_dir / "payload.part"
-    if not meta_path.exists() or not part_path.exists():
+    upload_key = str(upload_id)
+    uploads_root = settings.uploads_dir.resolve()
+    session_dir = (uploads_root / upload_key).resolve()
+    if not session_dir.is_relative_to(uploads_root):
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Upload session not found",
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid upload_id"
         )
 
-    async with aiofiles.open(meta_path, "r") as f:
-        meta = json.loads(await f.read())
+    lock = _upload_locks.setdefault(upload_key, asyncio.Lock())
+    async with lock:
+        meta_path = session_dir / "meta.json"
+        part_path = session_dir / "payload.part"
+        if not meta_path.exists() or not part_path.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Upload session not found",
+            )
 
-    current_size = part_path.stat().st_size
-    if offset != current_size:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Expected offset {current_size}, got {offset}",
+        async with aiofiles.open(meta_path, "r") as f:
+            meta = json.loads(await f.read())
+
+        current_size = part_path.stat().st_size
+        if offset != current_size:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Expected offset {current_size}, got {offset}",
+            )
+
+        total_bytes = int(meta["total_bytes"])
+        chunk_written = 0
+        async with aiofiles.open(part_path, "ab") as out:
+            while buf := await chunk.read(1024 * 1024):
+                chunk_written += len(buf)
+                if chunk_written > MAX_CHUNK_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="Chunk exceeds maximum allowed size",
+                    )
+                if current_size + chunk_written > total_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Chunk exceeds declared total_bytes",
+                    )
+                await out.write(buf)
+
+        received_bytes = part_path.stat().st_size
+        if received_bytes < total_bytes:
+            return ChunkUploadResponse(
+                upload_id=upload_key,
+                received_bytes=received_bytes,
+                total_bytes=total_bytes,
+                completed=False,
+            )
+
+        # Finalize lecture record
+        lecture_id = str(uuid4())
+        dest_path = settings.media_dir / f"{lecture_id}_{meta['filename']}"
+        try:
+            part_path.rename(dest_path)
+        except OSError:
+            shutil.move(str(part_path), str(dest_path))
+        meta_path.unlink(missing_ok=True)
+        shutil.rmtree(session_dir, ignore_errors=True)
+        _upload_locks.pop(upload_key, None)
+
+        lecture = Lecture(
+            id=lecture_id,
+            title=meta["title"],
+            course=meta["course"],
+            original_filename=meta["filename"],
+            media_path=str(dest_path),
+            mime_type=meta["mime_type"],
+            file_size_bytes=received_bytes,
+            status="uploaded",
+            language=meta["language"],
         )
+        db.add(lecture)
+        await db.commit()
 
-    data = await chunk.read()
-    async with aiofiles.open(part_path, "ab") as out:
-        await out.write(data)
-
-    received_bytes = part_path.stat().st_size
-    total_bytes = int(meta["total_bytes"])
-    if received_bytes < total_bytes:
         return ChunkUploadResponse(
-            upload_id=upload_id,
+            upload_id=upload_key,
+            lecture_id=lecture_id,
             received_bytes=received_bytes,
             total_bytes=total_bytes,
-            completed=False,
+            completed=True,
         )
-
-    # Finalize lecture record
-    lecture_id = str(uuid4())
-    dest_path = settings.media_dir / f"{lecture_id}_{meta['filename']}"
-    part_path.rename(dest_path)
-    meta_path.unlink(missing_ok=True)
-    session_dir.rmdir()
-
-    lecture = Lecture(
-        id=lecture_id,
-        title=meta["title"],
-        course=meta["course"],
-        original_filename=meta["filename"],
-        media_path=str(dest_path),
-        mime_type=meta["mime_type"],
-        file_size_bytes=received_bytes,
-        status="uploaded",
-        language=meta["language"],
-    )
-    db.add(lecture)
-    await db.commit()
-
-    return ChunkUploadResponse(
-        upload_id=upload_id,
-        lecture_id=lecture_id,
-        received_bytes=received_bytes,
-        total_bytes=total_bytes,
-        completed=True,
-    )
 
 
 @router.get("/{lecture_id}", response_model=LectureResponse)
@@ -240,6 +278,8 @@ async def delete_lecture(lecture_id: str, db: DbDep) -> None:
 
     if lecture.media_path:
         Path(lecture.media_path).unlink(missing_ok=True)
+    shutil.rmtree(settings.chunks_dir / lecture_id, ignore_errors=True)
+    shutil.rmtree(settings.slides_dir / lecture_id, ignore_errors=True)
 
     await db.delete(lecture)
     await db.commit()
@@ -294,7 +334,10 @@ async def update_lecture_segment(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Transcript segment not found",
         )
-    segment.text = payload.text
+    if payload.text is not None:
+        segment.text = payload.text
+    if payload.speaker is not None:
+        segment.speaker = payload.speaker or None
     await db.commit()
     await db.refresh(segment)
     return segment

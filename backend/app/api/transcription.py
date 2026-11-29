@@ -70,16 +70,22 @@ async def start_transcription(
         )
 
     req = payload or TranscribeRequest()
+    is_retranscribe = lecture.status == "completed"
     if lecture.status not in ("chunking", "transcribing"):
         lecture.status = "transcribing"
         lecture.error_message = None
-        await db.commit()
+    if req.vocabulary_prompt is not None:
+        lecture.vocabulary_prompt = req.vocabulary_prompt.strip() or None
+    await db.commit()
 
     await job_manager.start(
         lecture_id=lecture_id,
         model_name=req.model,
         device=req.device,
         language=req.language,
+        vocabulary_prompt=req.vocabulary_prompt,
+        diarize=req.diarize,
+        retranscribe=is_retranscribe,
     )
     return await _get_progress(lecture_id, db)
 

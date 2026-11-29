@@ -5,6 +5,13 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 struct BackendProcess(Mutex<Option<Child>>);
+struct ApprovedExportDirs(Mutex<Vec<PathBuf>>);
+
+#[derive(serde::Serialize)]
+struct StrongholdVaultConfig {
+  vault_path: String,
+  vault_password: String,
+}
 
 fn find_backend_dir(app: &AppHandle) -> Option<PathBuf> {
   let mut candidates: Vec<PathBuf> = Vec::new();
@@ -53,14 +60,71 @@ fn spawn_local_backend(app: &AppHandle) -> Option<Child> {
   cmd.spawn().ok()
 }
 
+fn generate_random_hex_key() -> Result<String, String> {
+  #[cfg(unix)]
+  {
+    use std::io::Read;
+    let mut buf = [0u8; 32];
+    let mut f = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
+    f.read_exact(&mut buf).map_err(|e| e.to_string())?;
+    return Ok(buf.iter().map(|b| format!("{:02x}", b)).collect());
+  }
+  #[cfg(not(unix))]
+  {
+    let out = Command::new("powershell")
+      .args([
+        "-NoProfile",
+        "-Command",
+        "$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Fill($b); ($b | ForEach-Object { $_.ToString('x2') }) -join ''",
+      ])
+      .output()
+      .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+      return Err("Failed to generate Stronghold vault key".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+  }
+}
+
 #[tauri::command]
-fn get_stronghold_vault_path(app: AppHandle) -> Result<String, String> {
+fn get_stronghold_vault_config(app: AppHandle) -> Result<StrongholdVaultConfig, String> {
   let dir = app
     .path()
     .app_local_data_dir()
     .map_err(|e| e.to_string())?;
-  let _ = std::fs::create_dir_all(&dir);
-  Ok(dir.join("vault.hold").to_string_lossy().to_string())
+  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+  let vault_path = dir.join("vault.hold");
+  let key_path = dir.join("vault_key.bin");
+
+  // Preserve compatibility for existing vaults created before per-install keys
+  if vault_path.is_file() && !key_path.is_file() {
+    return Ok(StrongholdVaultConfig {
+      vault_path: vault_path.to_string_lossy().to_string(),
+      vault_password: "lecture-transcribe-local-vault".to_string(),
+    });
+  }
+
+  let password = if key_path.is_file() {
+    std::fs::read_to_string(&key_path)
+      .map_err(|e| e.to_string())?
+      .trim()
+      .to_string()
+  } else {
+    let generated = generate_random_hex_key()?;
+    std::fs::write(&key_path, generated.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+    }
+    generated
+  };
+
+  Ok(StrongholdVaultConfig {
+    vault_path: vault_path.to_string_lossy().to_string(),
+    vault_password: password,
+  })
 }
 
 #[tauri::command]
@@ -68,14 +132,26 @@ fn get_default_export_dir(app: AppHandle) -> Result<String, String> {
   if let Ok(dir) = app.path().download_dir() {
     return Ok(dir.to_string_lossy().to_string());
   }
-  if let Ok(dir) = app.path().home_dir() {
+  if let Ok(dir) = app.path().document_dir() {
     return Ok(dir.to_string_lossy().to_string());
   }
   Err("Could not determine default export directory".into())
 }
 
+fn record_approved_dir(approved: &tauri::State<'_, ApprovedExportDirs>, path_str: &str) {
+  if let Ok(canon) = std::fs::canonicalize(path_str) {
+    if let Ok(mut guard) = approved.0.lock() {
+      if !guard.iter().any(|p| p == &canon) {
+        guard.push(canon);
+      }
+    }
+  }
+}
+
 #[tauri::command]
-fn pick_export_directory() -> Result<Option<String>, String> {
+fn pick_export_directory(
+  approved: tauri::State<'_, ApprovedExportDirs>,
+) -> Result<Option<String>, String> {
   #[cfg(target_os = "macos")]
   {
     let out = Command::new("osascript")
@@ -86,7 +162,11 @@ fn pick_export_directory() -> Result<Option<String>, String> {
       return Ok(None);
     }
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    return Ok(if path.is_empty() { None } else { Some(path) });
+    if path.is_empty() {
+      return Ok(None);
+    }
+    record_approved_dir(&approved, &path);
+    return Ok(Some(path));
   }
 
   #[cfg(target_os = "windows")]
@@ -100,7 +180,11 @@ fn pick_export_directory() -> Result<Option<String>, String> {
       return Ok(None);
     }
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    return Ok(if path.is_empty() { None } else { Some(path) });
+    if path.is_empty() {
+      return Ok(None);
+    }
+    record_approved_dir(&approved, &path);
+    return Ok(Some(path));
   }
 
   #[cfg(target_os = "linux")]
@@ -111,26 +195,72 @@ fn pick_export_directory() -> Result<Option<String>, String> {
     if let Ok(res) = out {
       if res.status.success() {
         let path = String::from_utf8_lossy(&res.stdout).trim().to_string();
-        return Ok(if path.is_empty() { None } else { Some(path) });
+        if path.is_empty() {
+          return Ok(None);
+        }
+        record_approved_dir(&approved, &path);
+        return Ok(Some(path));
       }
     }
     Ok(None)
   }
 }
 
+fn approved_export_roots(
+  app: &AppHandle,
+  approved: &tauri::State<'_, ApprovedExportDirs>,
+) -> Vec<PathBuf> {
+  let mut roots = Vec::new();
+  for candidate in [
+    app.path().download_dir(),
+    app.path().document_dir(),
+    app.path().desktop_dir(),
+  ] {
+    if let Ok(p) = candidate {
+      if let Ok(canon) = std::fs::canonicalize(&p) {
+        roots.push(canon);
+      }
+    }
+  }
+  if let Ok(guard) = approved.0.lock() {
+    roots.extend(guard.iter().cloned());
+  }
+  roots
+}
+
 #[tauri::command]
 fn save_export_file(
+  app: AppHandle,
+  approved: tauri::State<'_, ApprovedExportDirs>,
   directory: String,
   filename: String,
   content: String,
 ) -> Result<String, String> {
-  let safe_name = PathBuf::from(&filename)
+  let trimmed_name = filename.trim();
+  if trimmed_name.is_empty()
+    || trimmed_name.contains('/')
+    || trimmed_name.contains('\\')
+    || trimmed_name.contains("..")
+  {
+    return Err("Invalid export filename".to_string());
+  }
+  let safe_name = PathBuf::from(trimmed_name)
     .file_name()
     .map(|n| n.to_os_string())
     .ok_or_else(|| "Invalid filename".to_string())?;
+
   let dir_path = PathBuf::from(directory.trim());
-  std::fs::create_dir_all(&dir_path).map_err(|e| e.to_string())?;
-  let full_path = dir_path.join(safe_name);
+  let canon_dir = std::fs::canonicalize(&dir_path)
+    .map_err(|_| "Export directory must exist or be chosen via Browse".to_string())?;
+  let roots = approved_export_roots(&app, &approved);
+  if !roots.iter().any(|root| canon_dir.starts_with(root)) {
+    return Err(
+      "Export directory is outside Downloads/Documents/Desktop; please select it with Browse"
+        .to_string(),
+    );
+  }
+
+  let full_path = canon_dir.join(safe_name);
   std::fs::write(&full_path, content.as_bytes()).map_err(|e| e.to_string())?;
   Ok(full_path.to_string_lossy().to_string())
 }
@@ -328,8 +458,9 @@ async fn install_ffmpeg(app: AppHandle) -> Result<String, String> {
 pub fn run() {
   let app = tauri::Builder::default()
     .manage(BackendProcess(Mutex::new(None)))
+    .manage(ApprovedExportDirs(Mutex::new(Vec::new())))
     .invoke_handler(tauri::generate_handler![
-      get_stronghold_vault_path,
+      get_stronghold_vault_config,
       get_default_export_dir,
       pick_export_directory,
       save_export_file,
@@ -363,12 +494,12 @@ pub fn run() {
 
       Ok(())
     })
-    .on_window_event(|window, event| {
+    .on_window_event(|_window, _event| {
       // Soft-close on clicking the window "X" (macOS): hide instead of quitting
       #[cfg(target_os = "macos")]
-      if let WindowEvent::CloseRequested { api, .. } = event {
+      if let WindowEvent::CloseRequested { api, .. } = _event {
         api.prevent_close();
-        let _ = window.hide();
+        let _ = _window.hide();
       }
     })
     .build(tauri::generate_context!())

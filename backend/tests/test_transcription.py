@@ -237,3 +237,107 @@ async def test_transcription_pipeline_and_resume(
         assert items[0]["text"] == "Quantum entanglement explanation."
 
     await test_engine.dispose()
+
+
+def test_acoustic_diarizer_assigns_speakers(tmp_path: Path):
+    from app.stt.diarize import assign_speakers
+    from app.stt.engine import TranscribedSegment
+
+    wav_file = tmp_path / "diarize.wav"
+    _write_silent_wav(wav_file, duration_sec=0.2, rate=16000)
+    segs = [
+        TranscribedSegment(start_ms=0, end_ms=90, text="Hello class"),
+        TranscribedSegment(start_ms=100, end_ms=190, text="Any questions?"),
+    ]
+    labels = assign_speakers(wav_file, segs)
+    assert len(labels) == 2
+    assert all(lbl in ("Speaker 1", "Speaker 2") for lbl in labels)
+
+
+@pytest.mark.asyncio
+async def test_retranscribe_toggles_diarization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    import app.db.database as db_mod
+    from app.core.config import settings
+    from app.db.database import Base, build_database_url
+    from app.db.models import AudioChunk, Lecture
+    from app.main import create_app
+    from app.stt.engine import TranscribedSegment
+    from app.stt.worker import job_manager
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    settings.ensure_dirs()
+
+    test_engine = create_async_engine(build_database_url(str(tmp_path / "test.db")))
+    test_session_factory = async_sessionmaker(
+        test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    monkeypatch.setattr(db_mod, "engine", test_engine)
+    monkeypatch.setattr(db_mod, "async_session_factory", test_session_factory)
+
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    media_file = tmp_path / "lecture.wav"
+    _write_silent_wav(media_file, duration_sec=0.2, rate=16000)
+    chunk_wav = settings.chunks_dir / "lec-retrans" / "chunk_0000.wav"
+    chunk_wav.parent.mkdir(parents=True, exist_ok=True)
+    _write_silent_wav(chunk_wav, duration_sec=0.2, rate=16000)
+
+    async with test_session_factory() as db:
+        db.add(
+            Lecture(
+                id="lec-retrans",
+                title="Re-transcribe Test",
+                original_filename="lecture.wav",
+                media_path=str(media_file),
+                status="completed",
+            )
+        )
+        db.add(
+            AudioChunk(
+                lecture_id="lec-retrans",
+                chunk_index=0,
+                file_path=str(chunk_wav),
+                offset_ms=0,
+                duration_ms=200,
+                status="completed",
+            )
+        )
+        await db.commit()
+
+    class FakeEngine:
+        def transcribe_chunk(self, wav_path: Path, language: str | None = None):
+            return [TranscribedSegment(start_ms=0, end_ms=150, text="Hello world")]
+
+    monkeypatch.setattr(job_manager, "engine_factory", lambda _m, _d: FakeEngine())
+
+    app = create_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Re-transcribe with diarize=True -> adds speaker
+        r1 = await client.post("/api/lectures/lec-retrans/transcribe", json={"diarize": True})
+        assert r1.status_code == 200
+        for _ in range(30):
+            prog = await client.get("/api/lectures/lec-retrans/progress")
+            if prog.json()["status"] == "completed":
+                break
+            await asyncio.sleep(0.05)
+
+        segs1 = (await client.get("/api/lectures/lec-retrans/segments")).json()
+        assert segs1[0]["speaker"] == "Speaker 1"
+
+        # 2. Re-transcribe with diarize=False -> removes speaker
+        r2 = await client.post("/api/lectures/lec-retrans/transcribe", json={"diarize": False})
+        assert r2.status_code == 200
+        for _ in range(30):
+            prog = await client.get("/api/lectures/lec-retrans/progress")
+            if prog.json()["status"] == "completed":
+                break
+            await asyncio.sleep(0.05)
+
+        segs2 = (await client.get("/api/lectures/lec-retrans/segments")).json()
+        assert segs2[0]["speaker"] is None
+
+    await test_engine.dispose()

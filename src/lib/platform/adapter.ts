@@ -30,10 +30,9 @@ export interface PlatformAdapter {
 
 const API_URL_STORAGE_KEY = "lecture_transcribe.api_base_url";
 const EXPORT_DIR_STORAGE_KEY = "lecture_transcribe.export_dir";
-const WEB_SECRET_PREFIX = "lecture_transcribe.secret.";
 const DEFAULT_LOCAL_API_URL = "http://127.0.0.1:8765";
 const STRONGHOLD_CLIENT = "lecture-transcribe";
-const STRONGHOLD_VAULT_PASSWORD = "lecture-transcribe-local-vault";
+const webMemorySecrets = new Map<string, string>();
 
 interface TauriInternals {
 	invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -61,10 +60,13 @@ async function getStrongholdStore() {
 			const { Stronghold } = await import("@tauri-apps/plugin-stronghold");
 			const tauri = getTauriInternals();
 			if (!tauri) throw new Error("Stronghold requires Tauri runtime");
-			const vaultPath = await tauri.invoke<string>("get_stronghold_vault_path");
+			const cfg = await tauri.invoke<{
+				vault_path: string;
+				vault_password: string;
+			}>("get_stronghold_vault_config");
 			const stronghold = await Stronghold.load(
-				vaultPath,
-				STRONGHOLD_VAULT_PASSWORD,
+				cfg.vault_path,
+				cfg.vault_password,
 			);
 			const client = await stronghold
 				.loadClient(STRONGHOLD_CLIENT)
@@ -146,10 +148,7 @@ export const platformAdapter: PlatformAdapter = {
 				return null;
 			}
 		}
-		if (typeof window !== "undefined") {
-			return window.sessionStorage.getItem(`${WEB_SECRET_PREFIX}${key}`);
-		}
-		return null;
+		return webMemorySecrets.get(key) ?? null;
 	},
 
 	async setSecret(key: string, value: string): Promise<void> {
@@ -164,15 +163,10 @@ export const platformAdapter: PlatformAdapter = {
 			await stronghold.save();
 			return;
 		}
-		if (typeof window !== "undefined") {
-			if (value.trim()) {
-				window.sessionStorage.setItem(
-					`${WEB_SECRET_PREFIX}${key}`,
-					value.trim(),
-				);
-			} else {
-				window.sessionStorage.removeItem(`${WEB_SECRET_PREFIX}${key}`);
-			}
+		if (value.trim()) {
+			webMemorySecrets.set(key, value.trim());
+		} else {
+			webMemorySecrets.delete(key);
 		}
 	},
 

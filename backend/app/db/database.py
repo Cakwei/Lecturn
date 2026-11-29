@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -25,6 +26,13 @@ engine = create_async_engine(
     future=True,
 )
 
+
+@event.listens_for(engine.sync_engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
 async_session_factory = async_sessionmaker(
     engine,
     class_=AsyncSession,
@@ -33,10 +41,16 @@ async_session_factory = async_sessionmaker(
 
 
 async def init_db() -> None:
-    """Create database tables if they do not exist."""
+    """Create database tables if they do not exist and apply lightweight column migrations."""
     settings.ensure_dirs()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        cols_res = await conn.execute(text("PRAGMA table_info(lectures)"))
+        existing_cols = {row[1] for row in cols_res.fetchall()}
+        if "vocabulary_prompt" not in existing_cols:
+            await conn.execute(
+                text("ALTER TABLE lectures ADD COLUMN vocabulary_prompt TEXT")
+            )
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

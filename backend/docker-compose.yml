@@ -2,7 +2,7 @@ services:
   lecturn-api:
     build: .
     ports:
-      - "8765:8765"
+      - "127.0.0.1:8765:8765"
     volumes:
       - lecture_data:/app/data
     environment:

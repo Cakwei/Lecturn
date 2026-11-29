@@ -1,4 +1,5 @@
 import importlib.util
+import threading
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,10 @@ class TranscriptionEngine(Protocol):
     """Abstract STT engine interface for Whisper backends."""
 
     def transcribe_chunk(
-        self, wav_path: Path, language: str | None = None
+        self,
+        wav_path: Path,
+        language: str | None = None,
+        initial_prompt: str | None = None,
     ) -> list[TranscribedSegment]:
         ...
 
@@ -31,6 +35,7 @@ class FasterWhisperEngine:
     """Cross-platform Whisper engine powered by CTranslate2 (CUDA GPU & CPU)."""
 
     _model_cache: dict[tuple[str, str, str], object] = {}
+    _cache_lock = threading.Lock()
 
     def __init__(
         self,
@@ -51,13 +56,15 @@ class FasterWhisperEngine:
         from faster_whisper import WhisperModel
 
         key = (self.model_name, self.device, self.compute_type)
-        if key not in self._model_cache:
-            self._model_cache[key] = WhisperModel(
-                self.model_name,
-                device=self.device,
-                compute_type=self.compute_type,
-            )
-        return self._model_cache[key]
+        with self._cache_lock:
+            if key not in self._model_cache:
+                self._model_cache.clear()
+                self._model_cache[key] = WhisperModel(
+                    self.model_name,
+                    device=self.device,
+                    compute_type=self.compute_type,
+                )
+            return self._model_cache[key]
 
     @staticmethod
     def _load_pcm16_wav_as_float32(wav_path: Path):
@@ -73,13 +80,17 @@ class FasterWhisperEngine:
         return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
 
     def transcribe_chunk(
-        self, wav_path: Path, language: str | None = None
+        self,
+        wav_path: Path,
+        language: str | None = None,
+        initial_prompt: str | None = None,
     ) -> list[TranscribedSegment]:
         model = self._get_model()
         audio = self._load_pcm16_wav_as_float32(wav_path)
         segments_iter, _info = model.transcribe(
             audio,
             language=language or None,
+            initial_prompt=initial_prompt or None,
             vad_filter=False,
             no_speech_threshold=0.8,
             condition_on_previous_text=False,
@@ -123,7 +134,10 @@ class MlxWhisperEngine:
         return cls._HF_REPOS.get(model_name, f"mlx-community/whisper-{model_name}")
 
     def transcribe_chunk(
-        self, wav_path: Path, language: str | None = None
+        self,
+        wav_path: Path,
+        language: str | None = None,
+        initial_prompt: str | None = None,
     ) -> list[TranscribedSegment]:
         if importlib.util.find_spec("mlx_whisper") is None:
             raise RuntimeError(
@@ -137,6 +151,7 @@ class MlxWhisperEngine:
             audio,
             path_or_hf_repo=repo,
             language=language or None,
+            initial_prompt=initial_prompt or None,
             no_speech_threshold=0.8,
             condition_on_previous_text=False,
         )

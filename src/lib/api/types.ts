@@ -32,6 +32,7 @@ export interface Lecture {
 	status: LectureStatus;
 	error_message: string | null;
 	language: string | null;
+	vocabulary_prompt?: string | null;
 	created_at: string;
 	updated_at: string;
 }
@@ -61,6 +62,35 @@ export interface TranscribeOptions {
 	model?: string;
 	device?: "auto" | "cuda" | "mps" | "cpu";
 	language?: string;
+	vocabulary_prompt?: string;
+	diarize?: boolean;
+}
+
+export interface SlideFrame {
+	id: string;
+	lecture_id: string;
+	timestamp_ms: number;
+	extracted_text: string;
+	is_edited: boolean;
+	created_at: string;
+}
+
+export interface OcrStatus {
+	available: boolean;
+	engine: string;
+	models_dir: string;
+	installed_files: string[];
+}
+
+export interface OcrInstallProgress {
+	stage: "downloading" | "done" | "error";
+	file?: string;
+	file_index?: number;
+	total_files?: number;
+	downloaded_bytes?: number;
+	total_bytes?: number;
+	percent?: number;
+	detail?: string;
 }
 
 export interface TranscriptionProgress {

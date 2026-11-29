@@ -60,8 +60,16 @@ function LectureWorkspace() {
 	const activeLectureId = useStore(workspaceStore, (s) => s.activeLectureId);
 	const mobileTab = useStore(workspaceStore, (s) => s.mobileTab);
 	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [baseUrlReady, setBaseUrlReady] = useState(false);
 	const [paneWidths, setPaneWidths] = useState(loadPaneWidths);
 	const containerRef = useRef<HTMLDivElement>(null);
+	const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+	useEffect(() => {
+		return () => {
+			resizeCleanupRef.current?.();
+		};
+	}, []);
 
 	const updatePaneWidths = (
 		updater: (prev: { sidebar: number; ai: number }) => {
@@ -127,8 +135,11 @@ function LectureWorkspace() {
 			window.removeEventListener("pointerup", onUp);
 			document.body.style.cursor = "";
 			document.body.style.userSelect = "";
+			resizeCleanupRef.current = null;
 		};
 
+		resizeCleanupRef.current?.();
+		resizeCleanupRef.current = onUp;
 		document.body.style.cursor = "col-resize";
 		document.body.style.userSelect = "none";
 		window.addEventListener("pointermove", onMove);
@@ -137,15 +148,21 @@ function LectureWorkspace() {
 
 	// Initialize API base URL and Stronghold-encrypted BYOK keys on startup
 	useEffect(() => {
-		void platformAdapter.getApiBaseUrl().then((url) => {
-			lectureApi.setBaseUrl(url);
-		});
+		void platformAdapter
+			.getApiBaseUrl()
+			.then((url) => {
+				lectureApi.setBaseUrl(url);
+			})
+			.finally(() => {
+				setBaseUrlReady(true);
+			});
 		void hydrateAiSecrets();
 	}, []);
 
 	const { data: lectures = [], isLoading } = useQuery({
 		queryKey: ["lectures"],
 		queryFn: () => lectureApi.listLectures(),
+		enabled: baseUrlReady,
 		refetchInterval: (q) => {
 			const hasActive = q.state.data?.some(
 				(l) => l.status === "chunking" || l.status === "transcribing",
@@ -338,7 +355,10 @@ function LectureWorkspace() {
 					className={`min-h-0 w-full min-w-80 lg:w-[var(--ai-w)] lg:shrink-0 ${mobileTab === "ai" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
 				>
 					{activeLecture ? (
-						<SummaryAndChatPane lecture={activeLecture} />
+						<SummaryAndChatPane
+							key={activeLecture.id}
+							lecture={activeLecture}
+						/>
 					) : (
 						<aside className="hidden h-full items-center justify-center border-l border-border bg-card p-6 text-center text-xs text-muted-foreground lg:flex">
 							Summary & Q&A will appear once a lecture is selected.

@@ -8,6 +8,7 @@ import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
 import { type AiProviderId, DEFAULT_MODELS } from "#/lib/ai/providers.ts";
 import { lectureApi } from "#/lib/api/client.ts";
+import type { OcrInstallProgress } from "#/lib/api/types.ts";
 import {
 	type FfmpegInstallProgress,
 	platformAdapter,
@@ -37,6 +38,9 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	const [ollamaHost, setOllamaHost] = useState(storedAi.ollamaHost);
 	const [ffmpegProgress, setFfmpegProgress] =
 		useState<FfmpegInstallProgress | null>(null);
+	const [ocrProgress, setOcrProgress] = useState<OcrInstallProgress | null>(
+		null,
+	);
 	const [testStatus, setTestStatus] = useState<{
 		ok: boolean;
 		message: string;
@@ -144,6 +148,27 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 		},
 	});
 
+	const { data: ocrStatus } = useQuery({
+		queryKey: ["ocr-status", serverUrl],
+		queryFn: () => lectureApi.getOcrStatus(),
+		enabled: open && !capsError,
+		staleTime: 0,
+		retry: false,
+	});
+
+	const installOcrMutation = useMutation({
+		mutationFn: async () => {
+			setOcrProgress({ stage: "downloading", percent: 0 });
+			await lectureApi.installOcrModels((p) => setOcrProgress(p));
+		},
+		onSuccess: () => {
+			void queryClient.invalidateQueries({ queryKey: ["ocr-status"] });
+		},
+		onSettled: () => {
+			setOcrProgress(null);
+		},
+	});
+
 	const testKeyMutation = useMutation({
 		mutationFn: () =>
 			lectureApi.testAiKey({
@@ -166,19 +191,51 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 		},
 	});
 
+	const validateHttpUrl = (raw: string, label: string): string => {
+		const cleaned = raw.trim().replace(/\/+$/, "");
+		let parsed: URL;
+		try {
+			parsed = new URL(cleaned);
+		} catch {
+			throw new Error(`Invalid ${label} URL`);
+		}
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+			throw new Error(`${label} must use http:// or https://`);
+		}
+		if (parsed.username || parsed.password) {
+			throw new Error(`${label} must not contain embedded credentials`);
+		}
+		return cleaned;
+	};
+
 	const handleSave = async (e: React.FormEvent) => {
 		e.preventDefault();
-		const cleaned = serverUrl.trim().replace(/\/+$/, "");
-		if (cleaned) {
-			lectureApi.setBaseUrl(cleaned);
-			void platformAdapter.setApiBaseUrl(cleaned);
+		let cleanedServer: string;
+		let cleanedOllama: string;
+		try {
+			cleanedServer = validateHttpUrl(
+				serverUrl || "http://127.0.0.1:8765",
+				"FastAPI Backend URL",
+			);
+			cleanedOllama = validateHttpUrl(
+				ollamaHost || "http://127.0.0.1:11434",
+				"Ollama Host",
+			);
+		} catch (err) {
+			setTestStatus({
+				ok: false,
+				message: err instanceof Error ? err.message : "Invalid URL",
+			});
+			return;
 		}
+		lectureApi.setBaseUrl(cleanedServer);
+		void platformAdapter.setApiBaseUrl(cleanedServer);
 		// Close immediately; Stronghold persistence completes in the background
 		const savePromise = updateAiSettings({
 			provider,
 			model: model.trim() || DEFAULT_MODELS[provider],
 			apiKeys,
-			ollamaHost: ollamaHost.trim() || "http://127.0.0.1:11434",
+			ollamaHost: cleanedOllama,
 		});
 		void queryClient.invalidateQueries();
 		onClose();
@@ -337,6 +394,73 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 							{installFfmpegMutation.error instanceof Error
 								? installFfmpegMutation.error.message
 								: "Failed to install FFmpeg"}
+						</p>
+					) : null}
+
+					{ocrStatus && (
+						<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<span>
+									PaddleOCR Models •{" "}
+									<span className="text-muted-foreground">
+										{ocrStatus.engine}
+									</span>
+								</span>
+								{ocrStatus.available ? (
+									<span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+										<CheckCircle2 className="size-3.5" />
+										PaddleOCR Ready
+									</span>
+								) : (
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										disabled={installOcrMutation.isPending}
+										onClick={() => installOcrMutation.mutate()}
+									>
+										<Download className="size-3" />
+										{installOcrMutation.isPending
+											? "Installing PaddleOCR..."
+											: "Install PaddleOCR"}
+									</Button>
+								)}
+							</div>
+
+							{installOcrMutation.isPending && (
+								<div className="space-y-1">
+									<div className="flex items-center justify-between text-[11px] text-muted-foreground">
+										<span className="truncate">
+											{ocrProgress?.file
+												? `Downloading ${ocrProgress.file}...`
+												: "Preparing PaddleOCR models..."}
+										</span>
+										{ocrProgress?.percent !== undefined ? (
+											<span>{ocrProgress.percent}%</span>
+										) : null}
+									</div>
+									<div
+										role="progressbar"
+										aria-label="PaddleOCR installation progress"
+										aria-valuemin={0}
+										aria-valuemax={100}
+										aria-valuenow={ocrProgress?.percent ?? 0}
+										className="h-1.5 w-full overflow-hidden rounded-full bg-background/80"
+									>
+										<div
+											className="h-full bg-primary transition-[width] duration-150"
+											style={{ width: `${ocrProgress?.percent ?? 0}%` }}
+										/>
+									</div>
+								</div>
+							)}
+						</div>
+					)}
+					{installOcrMutation.isError ? (
+						<p className="text-xs text-destructive">
+							{installOcrMutation.error instanceof Error
+								? installOcrMutation.error.message
+								: "Failed to install PaddleOCR models"}
 						</p>
 					) : null}
 				</div>

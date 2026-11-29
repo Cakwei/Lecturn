@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -33,6 +33,7 @@ class Lecture(Base):
     )  # uploaded | chunking | transcribing | paused | completed | failed
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     language: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    vocabulary_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
@@ -45,6 +46,9 @@ class Lecture(Base):
         back_populates="lecture", cascade="all, delete-orphan"
     )
     summaries: Mapped[list["Summary"]] = relationship(
+        back_populates="lecture", cascade="all, delete-orphan"
+    )
+    slides: Mapped[list["SlideFrame"]] = relationship(
         back_populates="lecture", cascade="all, delete-orphan"
     )
 
@@ -104,3 +108,21 @@ class Summary(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     lecture: Mapped["Lecture"] = relationship(back_populates="summaries")
+
+
+class SlideFrame(Base):
+    """Extracted video slide / whiteboard frame with editable PaddleOCR text."""
+
+    __tablename__ = "slide_frames"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    lecture_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lectures.id", ondelete="CASCADE"), index=True
+    )
+    timestamp_ms: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    image_path: Mapped[str] = mapped_column(Text, nullable=False)
+    extracted_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_edited: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    lecture: Mapped["Lecture"] = relationship(back_populates="slides")

@@ -120,7 +120,7 @@ def compute_chunk_boundaries(
     return windows
 
 
-async def _run_ffmpeg(args: list[str]) -> tuple[int, str]:
+async def _run_ffmpeg(args: list[str], timeout_sec: float = 1800.0) -> tuple[int, str]:
     ffmpeg_bin = resolve_ffmpeg_path()
     proc = await asyncio.create_subprocess_exec(
         ffmpeg_bin,
@@ -128,7 +128,14 @@ async def _run_ffmpeg(args: list[str]) -> tuple[int, str]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    _stdout, stderr = await proc.communicate()
+    try:
+        _stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=timeout_sec
+        )
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"FFmpeg timed out after {timeout_sec}s")
     return proc.returncode or 0, stderr.decode("utf-8", errors="replace")
 
 

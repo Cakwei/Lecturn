@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.ai_proxy import router as ai_router
 from app.api.lectures import router as lectures_router
+from app.api.slides import router as slides_router
 from app.api.summaries import router as summaries_router
 from app.api.system import router as system_router
 from app.api.transcription import router as transcription_router
@@ -40,14 +41,15 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Key"],
     )
 
     app.include_router(system_router)
     app.include_router(ai_router)
     app.include_router(lectures_router)
+    app.include_router(slides_router)
     app.include_router(summaries_router)
     app.include_router(transcription_router)
     return app

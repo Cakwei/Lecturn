@@ -1,6 +1,6 @@
 <div align="center">
 
-# Lecture Transcribe
+# Lecturn
 
 **Transcribe, navigate, and summarize 3+ hour lectures with local Whisper and BYOK AI.**
 
@@ -24,17 +24,17 @@
 - **BYOK AI with Stronghold & Local Proxy:** Bring your own API key for **Google Gemini**, **Anthropic Claude**, **OpenAI**, or **Ollama (Local)**. Keys are encrypted per-provider using `tauri-plugin-stronghold` on Desktop (never stored in `localStorage`) and routed through the local FastAPI proxy (`/api/ai/chat`, `/api/ai/test`) to avoid WebView CORS issues.
 - **Hierarchical Map-Reduce Summarization:** Splits multi-hour transcripts into time/word-bounded sections and streams an **Academic Study Guide**, **Executive Brief**, or **Technical Notes**.
 - **Synchronized Workspace & Export:** Range-streamed media player (`206 Partial Content`), drag-and-drop import (with duplicate overwrite/rename/cancel & delete confirmation), lazy-loaded transcript with search & click-to-seek, persisted query cache, timestamp-cited Q&A, and native **Export** dialog (`.md`, `.srt`, `.vtt`, `.txt`).
-- **Desktop Today, Mobile Ready:** Transport-agnostic FastAPI + SSE contract, OS user data directory storage (`com.lecturetranscribe.desktop`), macOS soft-close on "X" / full quit on `Cmd + Q`, and responsive 3-pane-to-mobile-tabs UI.
+- **Desktop Today, Mobile Ready:** Transport-agnostic FastAPI + SSE contract, OS user data directory storage (`com.cakwei.lecturn.desktop`), macOS soft-close on "X" / full quit on `Cmd + Q`, and responsive 3-pane-to-mobile-tabs UI.
 
 ---
 
 ## Architecture
 
-| Layer | Stack | Location |
-| :--- | :--- | :--- |
-| **Frontend** | TanStack Start (SPA), React 19, Tailwind CSS v4, `@tanstack/ai`, `streamdown` | [src/](src) |
+| Layer             | Stack                                                                         | Location                |
+| :---------------- | :---------------------------------------------------------------------------- | :---------------------- |
+| **Frontend**      | TanStack Start (SPA), React 19, Tailwind CSS v4, `@tanstack/ai`, `streamdown` | [src/](src)             |
 | **Desktop Shell** | Tauri v2 (Rust), `tauri-plugin-stronghold`, native export & backend lifecycle | [src-tauri/](src-tauri) |
-| **Backend API** | FastAPI, async SQLAlchemy + SQLite, FFmpeg, Whisper, SSE, BYOK AI proxy | [backend/](backend) |
+| **Backend API**   | FastAPI, async SQLAlchemy + SQLite, FFmpeg, Whisper, SSE, BYOK AI proxy       | [backend/](backend)     |
 
 ---
 

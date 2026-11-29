@@ -68,7 +68,6 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 			a: ({
 				href,
 				children,
-				...props
 			}: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
 				if (href?.startsWith("#seek-")) {
 					const ms = Number(href.slice(6));
@@ -85,8 +84,27 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 						);
 					}
 				}
+				const safeHref = (() => {
+					if (!href) return undefined;
+					try {
+						const parsed = new URL(href, "https://lecturn.local");
+						if (
+							parsed.protocol === "https:" ||
+							parsed.protocol === "http:" ||
+							parsed.protocol === "mailto:"
+						) {
+							return href;
+						}
+					} catch {
+						// Reject malformed URLs
+					}
+					return undefined;
+				})();
+				if (!safeHref) {
+					return <span>{children}</span>;
+				}
 				return (
-					<a href={href} target="_blank" rel="noreferrer" {...props}>
+					<a href={safeHref} target="_blank" rel="noopener noreferrer">
 						{children}
 					</a>
 				);
@@ -98,6 +116,11 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 	const { data: segments = [] } = useQuery({
 		queryKey: ["segments", lecture.id],
 		queryFn: () => lectureApi.getSegments(lecture.id),
+	});
+
+	const { data: slides = [] } = useQuery({
+		queryKey: ["slides", lecture.id],
+		queryFn: () => lectureApi.listSlides(lecture.id),
 	});
 
 	const { data: summaries = [], isLoading: summariesLoading } = useQuery({
@@ -129,6 +152,7 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 			const result = await summarizeLecture({
 				lectureTitle: lecture.title,
 				segments,
+				slides,
 				preset,
 				providerConfig: {
 					provider: aiSettings.provider,

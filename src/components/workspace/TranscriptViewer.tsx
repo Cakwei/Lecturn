@@ -7,18 +7,25 @@ import {
 	Pause,
 	Pencil,
 	Play,
+	Presentation,
 	RefreshCw,
 	Search,
+	SlidersHorizontal,
+	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Textarea } from "#/components/ui/textarea.tsx";
 import { ExportDialog } from "#/components/workspace/ExportDialog.tsx";
 import { formatTimestamp } from "#/lib/ai/windowing.ts";
 import { lectureApi } from "#/lib/api/client.ts";
-import type { Lecture, TranscriptSegment } from "#/lib/api/types.ts";
+import type {
+	Lecture,
+	SlideFrame,
+	TranscriptSegment,
+} from "#/lib/api/types.ts";
 import { platformAdapter } from "#/lib/platform/adapter.ts";
 import { requestSeekMs, workspaceStore } from "#/stores/workspace.ts";
 
@@ -34,6 +41,7 @@ export function TranscriptViewer({
 	onOpenSettings,
 }: TranscriptViewerProps) {
 	const queryClient = useQueryClient();
+	const vocabInputId = useId();
 	const currentTimeMs = useStore(workspaceStore, (s) => s.currentTimeMs);
 	const autoScroll = useStore(workspaceStore, (s) => s.autoScroll);
 	const [searchQuery, setSearchQuery] = useState("");
@@ -43,6 +51,17 @@ export function TranscriptViewer({
 	const [checkingFfmpeg, setCheckingFfmpeg] = useState(false);
 	const [editingSegId, setEditingSegId] = useState<number | null>(null);
 	const [editingText, setEditingText] = useState("");
+	const [showOptions, setShowOptions] = useState(false);
+	const [vocabularyPrompt, setVocabularyPrompt] = useState(
+		lecture.vocabulary_prompt ?? "",
+	);
+	const [diarize, setDiarize] = useState(false);
+	const [showSlides, setShowSlides] = useState(true);
+	const [editingSlideId, setEditingSlideId] = useState<string | null>(null);
+	const [editingSlideText, setEditingSlideText] = useState("");
+	const isVideo =
+		lecture.mime_type.startsWith("video/") ||
+		/\.(mp4|mkv|mov|webm|m4v|avi)$/i.test(lecture.original_filename);
 	const activeRef = useRef<HTMLDivElement>(null);
 	const loadMoreRef = useRef<HTMLDivElement>(null);
 	const searchInputRef = useRef<HTMLInputElement>(null);
@@ -73,6 +92,42 @@ export function TranscriptViewer({
 		queryFn: () => lectureApi.getSegments(lecture.id),
 		staleTime:
 			lecture.status === "completed" ? Number.POSITIVE_INFINITY : 30_000,
+	});
+
+	const { data: slides = [] } = useQuery({
+		queryKey: ["slides", lecture.id],
+		queryFn: () => lectureApi.listSlides(lecture.id),
+		enabled: isVideo,
+	});
+
+	const extractSlidesMutation = useMutation({
+		mutationFn: () => lectureApi.extractSlides(lecture.id),
+		onSuccess: (nextSlides) => {
+			queryClient.setQueryData(["slides", lecture.id], nextSlides);
+			setShowSlides(true);
+		},
+	});
+
+	const updateSlideMutation = useMutation({
+		mutationFn: (vars: { slideId: string; text: string }) =>
+			lectureApi.updateSlide(lecture.id, vars.slideId, vars.text),
+		onSuccess: (updated) => {
+			queryClient.setQueryData<SlideFrame[]>(["slides", lecture.id], (prev) =>
+				prev?.map((s) => (s.id === updated.id ? updated : s)),
+			);
+			setEditingSlideId(null);
+			setEditingSlideText("");
+		},
+	});
+
+	const deleteSlideMutation = useMutation({
+		mutationFn: (slideId: string) =>
+			lectureApi.deleteSlide(lecture.id, slideId),
+		onSuccess: (_data, slideId) => {
+			queryClient.setQueryData<SlideFrame[]>(["slides", lecture.id], (prev) =>
+				prev?.filter((s) => s.id !== slideId),
+			);
+		},
 	});
 
 	const { data: progress } = useQuery({
@@ -129,7 +184,11 @@ export function TranscriptViewer({
 	}, [lecture.id, lecture.status, progress?.status, queryClient]);
 
 	const startMutation = useMutation({
-		mutationFn: () => lectureApi.startTranscription(lecture.id),
+		mutationFn: () =>
+			lectureApi.startTranscription(lecture.id, {
+				vocabulary_prompt: vocabularyPrompt.trim() || undefined,
+				diarize,
+			}),
 		onMutate: () => {
 			queryClient.setQueryData<Lecture[]>(["lectures"], (prev) =>
 				prev?.map((l) =>
@@ -320,7 +379,67 @@ export function TranscriptViewer({
 							{progress.percent}%)
 						</span>
 					)}
+
+					{!isRunning && (
+						<Button
+							type="button"
+							size="xs"
+							variant={showOptions ? "secondary" : "ghost"}
+							onClick={() => setShowOptions((v) => !v)}
+							title="Transcription vocabulary & speaker diarization options"
+						>
+							<SlidersHorizontal className="size-3.5" />
+							Options
+						</Button>
+					)}
+
+					{isVideo && (
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							disabled={extractSlidesMutation.isPending}
+							onClick={() => extractSlidesMutation.mutate()}
+							title="Extract slide/whiteboard frames and run PaddleOCR"
+						>
+							<Presentation className="size-3.5" />
+							{extractSlidesMutation.isPending
+								? "Capturing..."
+								: slides.length > 0
+									? `Slides (${slides.length})`
+									: "Capture Slides"}
+						</Button>
+					)}
 				</div>
+
+				{showOptions && !isRunning && (
+					<div className="flex w-full flex-wrap items-center gap-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+						<div className="flex min-w-[220px] flex-1 items-center gap-2">
+							<label
+								htmlFor={vocabInputId}
+								className="shrink-0 font-medium text-muted-foreground"
+							>
+								Vocabulary:
+							</label>
+							<Input
+								id={vocabInputId}
+								value={vocabularyPrompt}
+								onChange={(e) => setVocabularyPrompt(e.target.value)}
+								placeholder="Prof. Tan, Backpropagation, CUDA..."
+								className="h-7 text-xs"
+							/>
+						</div>
+						<label className="inline-flex cursor-pointer items-center gap-1.5 select-none">
+							<input
+								type="checkbox"
+								checked={diarize}
+								onChange={(e) => setDiarize(e.target.checked)}
+								className="size-3.5 accent-primary"
+							/>
+							<span>Speaker diarization</span>
+						</label>
+					</div>
+				)}
 
 				{ffmpegMissing && (
 					<div
@@ -401,6 +520,143 @@ export function TranscriptViewer({
 					role="alert"
 				>
 					Transcription error: {lecture.error_message}
+				</div>
+			)}
+
+			{extractSlidesMutation.isError && (
+				<div
+					className="border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive"
+					role="alert"
+				>
+					Slide capture error:{" "}
+					{extractSlidesMutation.error instanceof Error
+						? extractSlidesMutation.error.message
+						: "Failed to capture slides"}
+				</div>
+			)}
+
+			{isVideo && slides.length > 0 && (
+				<div className="border-b border-border bg-muted/20 px-4 py-2">
+					<div className="mb-1.5 flex items-center justify-between text-xs">
+						<span className="font-medium text-muted-foreground">
+							Captured Slides ({slides.length})
+						</span>
+						<Button
+							type="button"
+							variant="ghost"
+							size="xs"
+							onClick={() => setShowSlides((v) => !v)}
+						>
+							{showSlides ? "Hide" : "Show"}
+						</Button>
+					</div>
+					{showSlides && (
+						<div className="flex gap-3 overflow-x-auto pb-1">
+							{slides.map((slide) => {
+								const isEditingSlide = editingSlideId === slide.id;
+								return (
+									<div
+										key={slide.id}
+										className="flex w-64 shrink-0 flex-col gap-1.5 rounded-md border border-border bg-card p-2 text-xs"
+									>
+										<div className="relative overflow-hidden rounded bg-black">
+											<button
+												type="button"
+												onClick={() => requestSeekMs(slide.timestamp_ms)}
+												className="block w-full cursor-pointer"
+												title={`Jump to ${formatTimestamp(slide.timestamp_ms)}`}
+											>
+												<img
+													src={lectureApi.getSlideImageUrl(
+														lecture.id,
+														slide.id,
+													)}
+													alt={`Slide at ${formatTimestamp(slide.timestamp_ms)}`}
+													className="h-28 w-full object-cover"
+												/>
+											</button>
+											<span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white">
+												{formatTimestamp(slide.timestamp_ms)}
+											</span>
+										</div>
+
+										{isEditingSlide ? (
+											<div className="space-y-1">
+												<Textarea
+													value={editingSlideText}
+													onChange={(e) => setEditingSlideText(e.target.value)}
+													rows={3}
+													aria-label="Edit extracted slide text"
+													className="min-h-14 text-xs"
+												/>
+												<div className="flex items-center gap-1">
+													<Button
+														size="xs"
+														disabled={updateSlideMutation.isPending}
+														onClick={() =>
+															updateSlideMutation.mutate({
+																slideId: slide.id,
+																text: editingSlideText,
+															})
+														}
+													>
+														<Check className="size-3" />
+														Save
+													</Button>
+													<Button
+														size="xs"
+														variant="ghost"
+														onClick={() => setEditingSlideId(null)}
+													>
+														<X className="size-3" />
+														Cancel
+													</Button>
+												</div>
+											</div>
+										) : (
+											<div className="flex flex-1 flex-col justify-between gap-1">
+												<p className="line-clamp-3 whitespace-pre-wrap text-[11px] text-muted-foreground">
+													{slide.extracted_text || "No OCR text detected."}
+												</p>
+												<div className="flex items-center justify-between pt-1">
+													<span className="text-[10px] text-muted-foreground">
+														{slide.is_edited ? "Edited" : "PaddleOCR"}
+													</span>
+													<div className="flex items-center gap-1">
+														<Button
+															type="button"
+															variant="ghost"
+															size="icon-xs"
+															aria-label="Edit slide text"
+															title="Edit slide text"
+															onClick={() => {
+																setEditingSlideId(slide.id);
+																setEditingSlideText(slide.extracted_text);
+															}}
+														>
+															<Pencil className="size-3" />
+														</Button>
+														<Button
+															type="button"
+															variant="ghost"
+															size="icon-xs"
+															aria-label="Delete slide"
+															title="Delete slide"
+															onClick={() =>
+																deleteSlideMutation.mutate(slide.id)
+															}
+														>
+															<Trash2 className="size-3 text-muted-foreground hover:text-destructive" />
+														</Button>
+													</div>
+												</div>
+											</div>
+										)}
+									</div>
+								);
+							})}
+						</div>
+					)}
 				</div>
 			)}
 

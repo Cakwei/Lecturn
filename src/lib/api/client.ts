@@ -1,6 +1,9 @@
 import type {
 	ChunkUploadStatus,
 	Lecture,
+	OcrInstallProgress,
+	OcrStatus,
+	SlideFrame,
 	SummaryCreatePayload,
 	SummaryRecord,
 	SystemCapabilities,
@@ -54,6 +57,90 @@ export class LectureApiClient {
 
 	installFfmpeg(): Promise<{ status: string; ffmpeg_path: string }> {
 		return this.request("/api/system/ffmpeg/install", { method: "POST" });
+	}
+
+	getOcrStatus(): Promise<OcrStatus> {
+		return this.request("/api/system/ocr/status");
+	}
+
+	async installOcrModels(
+		onProgress?: (progress: OcrInstallProgress) => void,
+	): Promise<void> {
+		const res = await fetch(`${this.baseUrl}/api/system/ocr/install/stream`, {
+			method: "POST",
+		});
+		if (!res.ok) {
+			const detail = await res.text();
+			throw new Error(`OCR ${res.status}: ${detail || res.statusText}`);
+		}
+		const reader = res.body?.getReader();
+		if (!reader) return;
+		const decoder = new TextDecoder();
+		let buffer = "";
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			buffer += decoder.decode(value, { stream: true });
+			const lines = buffer.split("\n");
+			buffer = lines.pop() ?? "";
+			for (const line of lines) {
+				if (!line.trim()) continue;
+				const parsed = JSON.parse(line) as OcrInstallProgress;
+				if (parsed.stage === "error") {
+					throw new Error(
+						parsed.detail || "Failed to install PaddleOCR models",
+					);
+				}
+				onProgress?.(parsed);
+			}
+		}
+		const tail = buffer + decoder.decode();
+		if (tail.trim()) {
+			const parsed = JSON.parse(tail) as OcrInstallProgress;
+			if (parsed.stage === "error") {
+				throw new Error(parsed.detail || "Failed to install PaddleOCR models");
+			}
+			onProgress?.(parsed);
+		}
+	}
+
+	listSlides(lectureId: string): Promise<SlideFrame[]> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/slides`,
+		);
+	}
+
+	extractSlides(lectureId: string): Promise<SlideFrame[]> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/slides/extract`,
+			{ method: "POST" },
+		);
+	}
+
+	getSlideImageUrl(lectureId: string, slideId: string): string {
+		return `${this.baseUrl}/api/lectures/${encodeURIComponent(lectureId)}/slides/${encodeURIComponent(slideId)}/image`;
+	}
+
+	updateSlide(
+		lectureId: string,
+		slideId: string,
+		extractedText: string,
+	): Promise<SlideFrame> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/slides/${encodeURIComponent(slideId)}`,
+			{
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ extracted_text: extractedText }),
+			},
+		);
+	}
+
+	deleteSlide(lectureId: string, slideId: string): Promise<void> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/slides/${encodeURIComponent(slideId)}`,
+			{ method: "DELETE" },
+		);
 	}
 
 	listLectures(): Promise<Lecture[]> {
@@ -136,10 +223,14 @@ export class LectureApiClient {
 		for (const name of eventNames) {
 			source.addEventListener(name, (ev) => {
 				const message = ev as MessageEvent<string>;
-				onEvent({
-					type: name,
-					data: JSON.parse(message.data),
-				} as TranscriptionEvent);
+				try {
+					onEvent({
+						type: name,
+						data: JSON.parse(message.data),
+					} as TranscriptionEvent);
+				} catch {
+					// Ignore malformed SSE JSON frames
+				}
 			});
 		}
 
@@ -245,6 +336,11 @@ export class LectureApiClient {
 				full += chunk;
 				params.onToken?.(chunk);
 			}
+		}
+		const tail = decoder.decode();
+		if (tail) {
+			full += tail;
+			params.onToken?.(tail);
 		}
 		return full;
 	}

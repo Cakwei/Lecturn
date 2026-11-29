@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -15,6 +16,7 @@ from app.media.chunker import (
     extract_wav_chunk,
     probe_and_detect_silences,
 )
+from app.stt.diarize import assign_speakers
 from app.stt.engine import TranscriptionEngine, resolve_engine
 
 EngineFactory = Callable[[str | None, str | None], TranscriptionEngine]
@@ -65,6 +67,9 @@ class TranscriptionJobManager:
         model_name: str | None = None,
         device: str | None = None,
         language: str | None = None,
+        vocabulary_prompt: str | None = None,
+        diarize: bool = False,
+        retranscribe: bool = False,
     ) -> None:
         """Start or resume transcription for `lecture_id`."""
         self._pause_flags.discard(lecture_id)
@@ -72,7 +77,15 @@ class TranscriptionJobManager:
             return
 
         task = asyncio.create_task(
-            self._run_job(lecture_id, model_name, device, language),
+            self._run_job(
+                lecture_id,
+                model_name,
+                device,
+                language,
+                vocabulary_prompt,
+                diarize,
+                retranscribe,
+            ),
             name=f"transcribe-{lecture_id}",
         )
         self._tasks[lecture_id] = task
@@ -137,6 +150,9 @@ class TranscriptionJobManager:
         model_name: str | None,
         device: str | None,
         language: str | None,
+        vocabulary_prompt: str | None = None,
+        diarize: bool = False,
+        retranscribe: bool = False,
     ) -> None:
         try:
             async with db_mod.async_session_factory() as db:
@@ -146,8 +162,16 @@ class TranscriptionJobManager:
 
                 if language:
                     lecture.language = language
+                if vocabulary_prompt is not None:
+                    lecture.vocabulary_prompt = vocabulary_prompt.strip() or None
+                effective_prompt = lecture.vocabulary_prompt
 
                 chunks = await self._prepare_chunks(lecture, db)
+                if retranscribe:
+                    for c in chunks:
+                        c.status = "pending"
+                        c.error_message = None
+                    await db.commit()
                 total_chunks = len(chunks)
 
                 lecture.status = "transcribing"
@@ -194,10 +218,28 @@ class TranscriptionJobManager:
                         )
 
                     # Run blocking Whisper inference in worker thread
-                    segments = await asyncio.to_thread(
-                        engine.transcribe_chunk,
-                        wav_path,
-                        lecture.language,
+                    supports_prompt = (
+                        "initial_prompt"
+                        in inspect.signature(engine.transcribe_chunk).parameters
+                    )
+                    if supports_prompt:
+                        segments = await asyncio.to_thread(
+                            engine.transcribe_chunk,
+                            wav_path,
+                            lecture.language,
+                            effective_prompt,
+                        )
+                    else:
+                        segments = await asyncio.to_thread(
+                            engine.transcribe_chunk,
+                            wav_path,
+                            lecture.language,
+                        )
+
+                    speakers: list[str | None] = (
+                        await asyncio.to_thread(assign_speakers, wav_path, segments)
+                        if diarize and segments
+                        else [None for _ in segments]
                     )
 
                     # Idempotent segment replacement for this chunk
@@ -207,7 +249,7 @@ class TranscriptionJobManager:
                             TranscriptSegment.chunk_index == chunk.chunk_index,
                         )
                     )
-                    for seg in segments:
+                    for seg, spk in zip(segments, speakers, strict=True):
                         db.add(
                             TranscriptSegment(
                                 lecture_id=lecture_id,
@@ -215,6 +257,7 @@ class TranscriptionJobManager:
                                 start_ms=chunk.offset_ms + seg.start_ms,
                                 end_ms=chunk.offset_ms + seg.end_ms,
                                 text=seg.text,
+                                speaker=spk,
                                 confidence=seg.confidence,
                             )
                         )

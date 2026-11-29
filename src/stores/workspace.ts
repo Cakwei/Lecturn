@@ -44,13 +44,27 @@ function loadAiSettings(): AiSettings {
 		const raw = window.localStorage.getItem(AI_SETTINGS_STORAGE_KEY);
 		if (!raw) return fallback;
 		const parsed = JSON.parse(raw) as Partial<AiSettings>;
-		const provider = parsed.provider ?? fallback.provider;
+		const validProviders: AiProviderId[] = [
+			"gemini",
+			"anthropic",
+			"openai",
+			"ollama",
+		];
+		const provider = validProviders.includes(parsed.provider as AiProviderId)
+			? (parsed.provider as AiProviderId)
+			: fallback.provider;
 		return {
 			provider,
-			model: parsed.model ?? DEFAULT_MODELS[provider],
-			// Secrets are hydrated from Tauri Stronghold (or sessionStorage on web)
+			model:
+				typeof parsed.model === "string" && parsed.model.trim()
+					? parsed.model
+					: DEFAULT_MODELS[provider],
+			// Secrets are hydrated from Tauri Stronghold (or in-memory on web)
 			apiKeys: {},
-			ollamaHost: parsed.ollamaHost ?? fallback.ollamaHost,
+			ollamaHost:
+				typeof parsed.ollamaHost === "string" && parsed.ollamaHost.trim()
+					? parsed.ollamaHost
+					: fallback.ollamaHost,
 		};
 	} catch {
 		return fallback;

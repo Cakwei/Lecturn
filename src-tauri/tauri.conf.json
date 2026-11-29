@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Lecturn",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.cakwei.lecturn.desktop",
   "build": {
     "frontendDist": "../.output/public",
@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' http://127.0.0.1:* http://localhost:* blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:;"
     }
   },
   "bundle": {

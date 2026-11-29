@@ -4,3 +4,6 @@ faster-whisper>=1.1.0
 
 # Apple Silicon GPU acceleration (auto-installed on macOS arm64 only):
 mlx-whisper>=0.4.0; sys_platform == "darwin" and platform_machine == "arm64"
+
+# PaddleOCR ONNX runtime (models are downloaded on-demand via Settings):
+rapidocr>=3.0.0

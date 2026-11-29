@@ -236,6 +236,137 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 		},
 	};
 
+	const controlsBar = (
+		<div className="flex flex-wrap items-center gap-3">
+			<div className="flex items-center gap-1">
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					onClick={() => skipBy(-15)}
+					aria-label="Rewind 15 seconds"
+					title="Rewind 15s (J)"
+				>
+					<RotateCcw className="size-4" />
+				</Button>
+				<Button
+					size="icon-sm"
+					onClick={togglePlay}
+					aria-label={isPlaying ? "Pause" : "Play"}
+				>
+					{isPlaying ? (
+						<Pause className="size-4" />
+					) : (
+						<Play className="size-4" />
+					)}
+				</Button>
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					onClick={() => skipBy(15)}
+					aria-label="Forward 15 seconds"
+					title="Forward 15s (L)"
+				>
+					<RotateCw className="size-4" />
+				</Button>
+			</div>
+
+			<div className="flex min-w-[180px] flex-1 items-center gap-2">
+				<span
+					className={`w-16 text-right font-mono text-xs ${
+						isFullscreen ? "text-white/80" : "text-muted-foreground"
+					}`}
+				>
+					{formatTimestamp(currentMs)}
+				</span>
+				<input
+					type="range"
+					min={0}
+					max={maxSec}
+					value={currentSec}
+					aria-label="Seek lecture media"
+					onChange={(e) => {
+						const sec = Number(e.target.value);
+						if (mediaRef.current) {
+							mediaRef.current.currentTime = sec;
+						}
+						const ms = sec * 1000;
+						setCurrentMs(ms);
+						workspaceStore.setState((prev) => ({
+							...prev,
+							currentTimeMs: ms,
+						}));
+					}}
+					className="h-1.5 flex-1 cursor-pointer accent-primary"
+				/>
+				<span
+					className={`w-16 font-mono text-xs ${
+						isFullscreen ? "text-white/80" : "text-muted-foreground"
+					}`}
+				>
+					{formatTimestamp(durationMs)}
+				</span>
+			</div>
+
+			{isVideo && (
+				<>
+					<Button
+						variant="ghost"
+						size="icon-xs"
+						onClick={() => setShowSubtitles((s) => !s)}
+						title={showSubtitles ? "Hide subtitles" : "Show subtitles"}
+						aria-label={showSubtitles ? "Hide subtitles" : "Show subtitles"}
+					>
+						{showSubtitles ? (
+							<Captions className="size-3.5 text-primary" />
+						) : (
+							<CaptionsOff className="size-3.5" />
+						)}
+					</Button>
+					{!isFullscreen && (
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							onClick={() => setShowVideo((v) => !v)}
+							title={showVideo ? "Hide video preview" : "Show video preview"}
+							aria-label={
+								showVideo ? "Hide video preview" : "Show video preview"
+							}
+						>
+							{showVideo ? (
+								<VideoOff className="size-3.5" />
+							) : (
+								<Video className="size-3.5" />
+							)}
+						</Button>
+					)}
+					<Button
+						variant="ghost"
+						size="icon-xs"
+						onClick={() => void toggleFullscreen()}
+						title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+						aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+					>
+						{isFullscreen ? (
+							<Minimize2 className="size-3.5" />
+						) : (
+							<Maximize2 className="size-3.5" />
+						)}
+					</Button>
+				</>
+			)}
+
+			<Button
+				variant="outline"
+				size="xs"
+				onClick={cycleSpeed}
+				title="Playback speed"
+				className={`font-mono ${isFullscreen ? "border-white/30 bg-black/50 text-white hover:bg-white/20" : ""}`}
+			>
+				{playbackRate}x
+			</Button>
+		</div>
+	);
+
 	return (
 		<div className="border-b border-border bg-card px-4 py-3">
 			{isVideo ? (
@@ -266,7 +397,7 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 						<div
 							aria-live="polite"
 							className={`pointer-events-none absolute inset-x-4 flex justify-center ${
-								isFullscreen ? "bottom-12" : "bottom-3"
+								isFullscreen ? "bottom-16" : "bottom-3"
 							}`}
 						>
 							<span
@@ -279,21 +410,31 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 						</div>
 					)}
 
-					<Button
-						type="button"
-						variant="secondary"
-						size="icon-xs"
-						onClick={() => void toggleFullscreen()}
-						title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
-						aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-						className="absolute right-2 bottom-2 bg-black/60 text-white opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100 focus-visible:opacity-100"
-					>
-						{isFullscreen ? (
-							<Minimize2 className="size-3.5" />
-						) : (
+					{!isFullscreen && (
+						<Button
+							type="button"
+							variant="secondary"
+							size="icon-xs"
+							onClick={() => void toggleFullscreen()}
+							title="Fullscreen (F)"
+							aria-label="Enter fullscreen"
+							className="absolute right-2 bottom-2 bg-black/60 text-white opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100 focus-visible:opacity-100"
+						>
 							<Maximize2 className="size-3.5" />
-						)}
-					</Button>
+						</Button>
+					)}
+
+					{isFullscreen && (
+						<div
+							className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-4 pt-8 pb-3 text-white transition-opacity ${
+								isPlaying
+									? "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+									: "opacity-100"
+							}`}
+						>
+							{controlsBar}
+						</div>
+					)}
 				</div>
 			) : (
 				<audio
@@ -304,124 +445,7 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 				</audio>
 			)}
 
-			<div className="flex flex-wrap items-center gap-3">
-				<div className="flex items-center gap-1">
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						onClick={() => skipBy(-15)}
-						aria-label="Rewind 15 seconds"
-						title="Rewind 15s"
-					>
-						<RotateCcw className="size-4" />
-					</Button>
-					<Button
-						size="icon-sm"
-						onClick={togglePlay}
-						aria-label={isPlaying ? "Pause" : "Play"}
-					>
-						{isPlaying ? (
-							<Pause className="size-4" />
-						) : (
-							<Play className="size-4" />
-						)}
-					</Button>
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						onClick={() => skipBy(15)}
-						aria-label="Forward 15 seconds"
-						title="Forward 15s"
-					>
-						<RotateCw className="size-4" />
-					</Button>
-				</div>
-
-				<div className="flex min-w-[180px] flex-1 items-center gap-2">
-					<span className="w-16 text-right font-mono text-xs text-muted-foreground">
-						{formatTimestamp(currentMs)}
-					</span>
-					<input
-						type="range"
-						min={0}
-						max={maxSec}
-						value={currentSec}
-						aria-label="Seek lecture audio"
-						onChange={(e) => {
-							const sec = Number(e.target.value);
-							if (mediaRef.current) {
-								mediaRef.current.currentTime = sec;
-							}
-							const ms = sec * 1000;
-							setCurrentMs(ms);
-							workspaceStore.setState((prev) => ({
-								...prev,
-								currentTimeMs: ms,
-							}));
-						}}
-						className="h-1.5 flex-1 cursor-pointer accent-primary"
-					/>
-					<span className="w-16 font-mono text-xs text-muted-foreground">
-						{formatTimestamp(durationMs)}
-					</span>
-				</div>
-
-				{isVideo && (
-					<>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							onClick={() => setShowSubtitles((s) => !s)}
-							title={showSubtitles ? "Hide subtitles" : "Show subtitles"}
-							aria-label={showSubtitles ? "Hide subtitles" : "Show subtitles"}
-						>
-							{showSubtitles ? (
-								<Captions className="size-3.5 text-primary" />
-							) : (
-								<CaptionsOff className="size-3.5" />
-							)}
-						</Button>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							onClick={() => setShowVideo((v) => !v)}
-							title={showVideo ? "Hide video preview" : "Show video preview"}
-							aria-label={
-								showVideo ? "Hide video preview" : "Show video preview"
-							}
-						>
-							{showVideo ? (
-								<VideoOff className="size-3.5" />
-							) : (
-								<Video className="size-3.5" />
-							)}
-						</Button>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							onClick={() => void toggleFullscreen()}
-							title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
-							aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-						>
-							{isFullscreen ? (
-								<Minimize2 className="size-3.5" />
-							) : (
-								<Maximize2 className="size-3.5" />
-							)}
-						</Button>
-					</>
-				)}
-
-				<Button
-					variant="outline"
-					size="xs"
-					onClick={cycleSpeed}
-					title="Playback speed"
-					className="font-mono"
-				>
-					{playbackRate}x
-				</Button>
-			</div>
+			{!isFullscreen && controlsBar}
 
 			{mediaError && (
 				<p className="mt-2 text-xs text-destructive" role="alert">

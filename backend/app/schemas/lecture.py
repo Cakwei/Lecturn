@@ -16,6 +16,7 @@ class LectureUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     course: str | None = Field(default=None, max_length=120)
     language: str | None = Field(default=None, max_length=16)
+    vocabulary_prompt: str | None = Field(default=None, max_length=2000)
 
 
 class LectureResponse(BaseModel):
@@ -31,6 +32,7 @@ class LectureResponse(BaseModel):
     status: str
     error_message: str | None
     language: str | None
+    vocabulary_prompt: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -59,4 +61,5 @@ class TranscriptSegmentResponse(BaseModel):
 class TranscriptSegmentUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    text: str = Field(..., min_length=1)
+    text: str | None = Field(default=None, min_length=1)
+    speaker: str | None = Field(default=None, max_length=80)

@@ -1,6 +1,10 @@
+import ipaddress
 import json
+import os
+import re
 from collections.abc import AsyncIterator
 from typing import Literal
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, status
@@ -10,6 +14,9 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
 ProviderId = Literal["gemini", "anthropic", "openai", "ollama"]
+_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._:/-]+$")
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_MAX_NON_STREAM_CHARS = 2_000_000
 
 
 class ChatMessageInput(BaseModel):
@@ -43,6 +50,50 @@ def _require_key(provider: ProviderId, api_key: str | None) -> str:
     return api_key.strip()
 
 
+def _validate_model(model: str) -> str:
+    cleaned = model.strip()
+    if not _MODEL_NAME_RE.match(cleaned) or ".." in cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid model name",
+        )
+    return cleaned
+
+
+def _validate_ollama_host(raw_host: str) -> str:
+    parsed = urlparse(raw_host.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid ollama_host URL",
+        )
+    if parsed.username or parsed.password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ollama_host must not contain credentials",
+        )
+    hostname = parsed.hostname.lower()
+    try:
+        ip = ipaddress.ip_address(hostname)
+        if ip.is_link_local or ip.is_multicast:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="ollama_host cannot target link-local or multicast addresses",
+            )
+    except ValueError:
+        pass
+
+    allow_remote = os.environ.get("LECTURE_TRANSCRIBE_ALLOW_REMOTE_OLLAMA") == "true"
+    if not allow_remote and hostname not in _LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Remote ollama_host is disabled; use localhost/127.0.0.1",
+        )
+    port_part = f":{parsed.port}" if parsed.port else ""
+    host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+    return f"{parsed.scheme}://{host_fmt}{port_part}"
+
+
 async def _stream_openai(
     req: AiChatRequest, api_key: str
 ) -> AsyncIterator[str]:
@@ -67,12 +118,14 @@ async def _stream_openai(
                 payload = line[6:].strip()
                 if payload == "[DONE]":
                     break
-                chunk = json.loads(payload)
-                delta = (
-                    chunk.get("choices", [{}])[0]
-                    .get("delta", {})
-                    .get("content", "")
-                )
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta", {}).get("content", "")
                 if delta:
                     yield delta
 
@@ -106,7 +159,10 @@ async def _stream_anthropic(
             async for line in resp.aiter_lines():
                 if not line.startswith("data: "):
                     continue
-                event = json.loads(line[6:].strip())
+                try:
+                    event = json.loads(line[6:].strip())
+                except json.JSONDecodeError:
+                    continue
                 if event.get("type") == "content_block_delta":
                     delta = event.get("delta", {}).get("text", "")
                     if delta:
@@ -116,9 +172,10 @@ async def _stream_anthropic(
 async def _stream_gemini(
     req: AiChatRequest, api_key: str
 ) -> AsyncIterator[str]:
+    model = _validate_model(req.model)
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{req.model}:streamGenerateContent?alt=sse&key={api_key}"
+        f"{model}:streamGenerateContent?alt=sse"
     )
     contents = [
         {
@@ -132,19 +189,26 @@ async def _stream_gemini(
         body["systemInstruction"] = {"parts": [{"text": req.system}]}
 
     async with httpx.AsyncClient(timeout=120.0) as client:
-        async with client.stream("POST", url, json=body) as resp:
+        async with client.stream(
+            "POST",
+            url,
+            headers={"x-goog-api-key": api_key},
+            json=body,
+        ) as resp:
             if resp.status_code >= 400:
                 err = (await resp.aread()).decode("utf-8", errors="replace")
                 raise HTTPException(status_code=resp.status_code, detail=err)
             async for line in resp.aiter_lines():
                 if not line.startswith("data: "):
                     continue
-                payload = json.loads(line[6:].strip())
-                parts = (
-                    payload.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [])
-                )
+                try:
+                    payload = json.loads(line[6:].strip())
+                except json.JSONDecodeError:
+                    continue
+                candidates = payload.get("candidates") or []
+                if not candidates:
+                    continue
+                parts = candidates[0].get("content", {}).get("parts", [])
                 for part in parts:
                     text = part.get("text", "")
                     if text:
@@ -152,7 +216,8 @@ async def _stream_gemini(
 
 
 async def _stream_ollama(req: AiChatRequest) -> AsyncIterator[str]:
-    host = req.ollama_host.rstrip("/")
+    host = _validate_ollama_host(req.ollama_host)
+    model = _validate_model(req.model)
     msgs = []
     if req.system:
         msgs.append({"role": "system", "content": req.system})
@@ -162,7 +227,7 @@ async def _stream_ollama(req: AiChatRequest) -> AsyncIterator[str]:
         async with client.stream(
             "POST",
             f"{host}/api/chat",
-            json={"model": req.model, "messages": msgs, "stream": True},
+            json={"model": model, "messages": msgs, "stream": True},
         ) as resp:
             if resp.status_code >= 400:
                 err = (await resp.aread()).decode("utf-8", errors="replace")
@@ -170,7 +235,10 @@ async def _stream_ollama(req: AiChatRequest) -> AsyncIterator[str]:
             async for line in resp.aiter_lines():
                 if not line.strip():
                     continue
-                chunk = json.loads(line)
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
                 text = chunk.get("message", {}).get("content", "")
                 if text:
                     yield text
@@ -198,12 +266,21 @@ async def proxy_ai_chat(
     WebViews never hit provider CORS restrictions. Keys are never stored.
     """
     api_key = _require_key(req.provider, x_api_key)
+    _validate_model(req.model)
+    if req.provider == "ollama":
+        _validate_ollama_host(req.ollama_host)
     stream = await _dispatch_stream(req, api_key)
 
     if req.stream:
         return StreamingResponse(stream, media_type="text/plain; charset=utf-8")
 
-    chunks = [part async for part in stream]
+    chunks: list[str] = []
+    total_len = 0
+    async for part in stream:
+        total_len += len(part)
+        if total_len > _MAX_NON_STREAM_CHARS:
+            break
+        chunks.append(part)
     return {"content": "".join(chunks)}
 
 

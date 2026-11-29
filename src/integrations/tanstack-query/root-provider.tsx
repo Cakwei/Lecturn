@@ -16,7 +16,14 @@ function hydrateCache(queryClient: QueryClient): void {
 		if (!raw) return;
 		const entries = JSON.parse(raw) as PersistedEntry[];
 		for (const entry of entries) {
-			if (!Array.isArray(entry.queryKey) || entry.data === undefined) continue;
+			if (
+				!Array.isArray(entry.queryKey) ||
+				entry.queryKey.length === 0 ||
+				!PERSISTED_ROOT_KEYS.has(String(entry.queryKey[0])) ||
+				entry.data === undefined
+			) {
+				continue;
+			}
 			queryClient.setQueryData(entry.queryKey, entry.data, {
 				updatedAt: entry.dataUpdatedAt,
 			});

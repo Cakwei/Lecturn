@@ -38,6 +38,10 @@ export interface SummarizeLectureOptions {
 		text: string;
 		speaker?: string | null;
 	}>;
+	slides?: ReadonlyArray<{
+		timestamp_ms: number;
+		extracted_text: string;
+	}>;
 	preset?: SummaryPresetId;
 	mode?: SummarizationMode;
 	providerConfig?: ProviderAdapterConfig;
@@ -119,7 +123,19 @@ export async function summarizeLecture(
 	options: SummarizeLectureOptions,
 ): Promise<SummarizeLectureResult> {
 	const preset: SummaryPresetId = options.preset ?? "academic_study_guide";
-	const blocks = groupSegmentsIntoBlocks(options.segments, options.windowing);
+	const mergedSegments = [
+		...options.segments,
+		...(options.slides ?? [])
+			.filter((s) => s.extracted_text.trim().length > 0)
+			.map((s) => ({
+				start_ms: s.timestamp_ms,
+				end_ms: s.timestamp_ms,
+				text: s.extracted_text.trim(),
+				speaker: "[Slide]",
+			})),
+	].sort((a, b) => a.start_ms - b.start_ms);
+
+	const blocks = groupSegmentsIntoBlocks(mergedSegments, options.windowing);
 
 	if (blocks.length === 0) {
 		throw new Error("Cannot summarize an empty transcript.");

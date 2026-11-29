@@ -68,12 +68,22 @@ class Settings(BaseSettings):
     def bin_dir(self) -> Path:
         return self.data_dir / "bin"
 
+    @property
+    def slides_dir(self) -> Path:
+        return self.data_dir / "slides"
+
+    @property
+    def ocr_models_dir(self) -> Path:
+        return self.data_dir / "models" / "ocr"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.chunks_dir.mkdir(parents=True, exist_ok=True)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self.bin_dir.mkdir(parents=True, exist_ok=True)
+        self.slides_dir.mkdir(parents=True, exist_ok=True)
+        self.ocr_models_dir.mkdir(parents=True, exist_ok=True)
 
 
 settings = Settings()
