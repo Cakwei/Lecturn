@@ -1,19 +1,53 @@
 import asyncio
+import shutil
+from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.hardware import detect_capabilities
+import app.db.database as db_mod
+from app.db.database import get_db, init_db
+from app.db.models import Lecture
 from app.media.installer import install_ffmpeg_sync
-from app.schemas.system import SystemCapabilitiesResponse
+from app.schemas.system import (
+    ChunkCleanupResponse,
+    StorageUsageResponse,
+    SystemCapabilitiesResponse,
+)
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
 
 
 @router.get("/health")
 async def health_check() -> dict[str, str]:
     """Lightweight liveness check for Tauri sidecar & mobile clients."""
     return {"status": "ok", "version": settings.version}
+
+
+@router.post("/ensure-storage")
+async def ensure_storage() -> dict[str, bool]:
+    """Verify data directory and SQLite DB exist; recreate them if deleted."""
+    db_file = db_mod.engine.url.database
+    db_path = (
+        Path(db_file)
+        if db_file and db_file != ":memory:"
+        else settings.data_dir / "lecturn.db"
+    )
+    exists = settings.data_dir.is_dir() and db_path.is_file()
+    if not exists:
+        await db_mod.engine.dispose()
+        await db_mod.init_db()
+    return {"recreated": not exists}
 
 
 @router.get("/capabilities", response_model=SystemCapabilitiesResponse)
@@ -47,3 +81,41 @@ async def install_ffmpeg() -> dict[str, str]:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to install FFmpeg: {exc}",
         ) from exc
+
+
+@router.get("/storage", response_model=StorageUsageResponse)
+async def get_storage_usage() -> StorageUsageResponse:
+    """Report disk usage across media, chunks, slides, models, and database."""
+    media_bytes = _dir_size_bytes(settings.media_dir)
+    chunks_bytes = _dir_size_bytes(settings.chunks_dir)
+    slides_bytes = _dir_size_bytes(settings.slides_dir)
+    models_bytes = _dir_size_bytes(settings.ocr_models_dir)
+    db_path = settings.data_dir / "lecturn.db"
+    db_bytes = db_path.stat().st_size if db_path.is_file() else 0
+    total = media_bytes + chunks_bytes + slides_bytes + models_bytes + db_bytes
+    return StorageUsageResponse(
+        media_bytes=media_bytes,
+        chunks_bytes=chunks_bytes,
+        slides_bytes=slides_bytes,
+        models_bytes=models_bytes,
+        db_bytes=db_bytes,
+        total_bytes=total,
+    )
+
+
+@router.post("/storage/cleanup-chunks", response_model=ChunkCleanupResponse)
+async def cleanup_completed_chunks(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ChunkCleanupResponse:
+    """Remove temporary WAV chunks for lectures that have already completed."""
+    res = await db.execute(select(Lecture.id).where(Lecture.status == "completed"))
+    completed_ids = list(res.scalars().all())
+    cleaned = 0
+    freed = 0
+    for lec_id in completed_ids:
+        chunk_dir = settings.chunks_dir / lec_id
+        if chunk_dir.exists():
+            freed += _dir_size_bytes(chunk_dir)
+            shutil.rmtree(chunk_dir, ignore_errors=True)
+            cleaned += 1
+    return ChunkCleanupResponse(cleaned_lectures=cleaned, freed_bytes=freed)

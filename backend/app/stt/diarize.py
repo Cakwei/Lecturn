@@ -1,9 +1,19 @@
+import functools
 import importlib.util
 import os
 import wave
 from pathlib import Path
 
 from app.stt.engine import TranscribedSegment
+
+
+@functools.lru_cache(maxsize=1)
+def _load_pyannote_pipeline(token: str):
+    from pyannote.audio import Pipeline
+
+    return Pipeline.from_pretrained(
+        "pyannote/speaker-diarization-3.1", use_auth_token=token
+    )
 
 
 def _assign_with_pyannote(
@@ -15,11 +25,7 @@ def _assign_with_pyannote(
         return None
 
     try:
-        from pyannote.audio import Pipeline
-
-        pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1", use_auth_token=token
-        )
+        pipeline = _load_pyannote_pipeline(token)
         diarization = pipeline(str(wav_path))
         turns = [
             (int(round(turn.start * 1000)), int(round(turn.end * 1000)), speaker)
@@ -52,12 +58,93 @@ def _assign_with_pyannote(
         return None
 
 
+def _mel_filterbank(sample_rate: int, n_fft: int, n_mels: int = 26):
+    import numpy as np
+
+    low_freq = 80.0
+    high_freq = min(7600.0, sample_rate / 2.0)
+    low_mel = 2595.0 * np.log10(1.0 + low_freq / 700.0)
+    high_mel = 2595.0 * np.log10(1.0 + high_freq / 700.0)
+    mel_points = np.linspace(low_mel, high_mel, n_mels + 2)
+    hz_points = 700.0 * (10.0 ** (mel_points / 2595.0) - 1.0)
+    bins = np.floor((n_fft + 1) * hz_points / sample_rate).astype(int)
+
+    fbank = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float32)
+    for m in range(1, n_mels + 1):
+        f_left, f_center, f_right = bins[m - 1], bins[m], bins[m + 1]
+        if f_center > f_left:
+            for k in range(f_left, f_center):
+                fbank[m - 1, k] = (k - f_left) / (f_center - f_left)
+        if f_right > f_center:
+            for k in range(f_center, f_right):
+                fbank[m - 1, k] = (f_right - k) / (f_right - f_center)
+    return fbank
+
+
+def _extract_speaker_embedding(clip, sample_rate: int, fbank, dct_mat):
+    """Extract an L2-normalized 14-D speaker embedding (13 MFCCs + F0 proxy)."""
+    import numpy as np
+
+    if clip.size < 64:
+        return np.zeros(14, dtype=np.float32)
+
+    emphasized = np.append(clip[0], clip[1:] - 0.97 * clip[:-1])
+    frame_len = max(64, int(0.025 * sample_rate))
+    hop_len = max(32, int(0.010 * sample_rate))
+    n_fft = 512
+
+    if emphasized.size < frame_len:
+        emphasized = np.pad(emphasized, (0, frame_len - emphasized.size))
+
+    num_frames = 1 + (emphasized.size - frame_len) // hop_len
+    indices = (
+        np.arange(frame_len)[None, :] + np.arange(num_frames)[:, None] * hop_len
+    )
+    frames = emphasized[indices]
+
+    rms = np.sqrt(np.mean(frames**2, axis=1))
+    max_rms = float(np.max(rms)) if rms.size else 0.0
+    active_mask = rms >= max(1e-4, 0.15 * max_rms)
+    active_frames = frames[active_mask] if np.any(active_mask) else frames
+
+    window = np.hamming(frame_len).astype(np.float32)
+    windowed = active_frames * window[None, :]
+
+    mag = np.abs(np.fft.rfft(windowed, n=n_fft))
+    power = (mag**2) / n_fft
+    mel_spec = np.dot(power, fbank.T)
+    mel_spec = np.where(mel_spec <= 1e-10, 1e-10, mel_spec)
+    log_mel = np.log(mel_spec)
+
+    mfccs = np.dot(log_mel, dct_mat.T)[:, 1:14]
+    mfcc_mean = np.mean(mfccs, axis=0)
+
+    loudest_idx = int(np.argmax(rms[active_mask])) if np.any(active_mask) else 0
+    pitch_frame = active_frames[loudest_idx]
+    pitch_frame = pitch_frame - np.mean(pitch_frame)
+    ac = np.correlate(pitch_frame, pitch_frame, mode="full")[pitch_frame.size - 1 :]
+    min_lag = max(1, int(sample_rate / 400.0))
+    max_lag = min(ac.size - 1, int(sample_rate / 80.0))
+    if max_lag > min_lag and ac[0] > 1e-8:
+        best_lag = min_lag + int(np.argmax(ac[min_lag : max_lag + 1]))
+        f0_hz = sample_rate / float(best_lag)
+        f0_norm = (f0_hz - 80.0) / 320.0
+    else:
+        f0_norm = 0.0
+
+    emb = np.append(mfcc_mean, np.float32(f0_norm * 2.0)).astype(np.float32)
+    norm = float(np.linalg.norm(emb))
+    if norm > 1e-8:
+        emb = emb / norm
+    return emb
+
+
 def _assign_with_acoustic_clustering(
     wav_path: Path, segments: list[TranscribedSegment]
 ) -> list[str | None]:
     """
-    Lightweight fallback diarizer using zero-crossing rate & spectral centroid
-    on the 16kHz mono WAV to distinguish up to 2 speakers (e.g. Lecturer vs Student).
+    Speaker diarizer using energy VAD, 13-band MFCCs + F0 pitch proxy,
+    cosine-distance 2-means clustering, silhouette validation, and temporal smoothing.
     """
     import numpy as np
 
@@ -73,46 +160,78 @@ def _assign_with_acoustic_clustering(
     if samples.size == 0:
         return ["Speaker 1" for _ in segments]
 
-    features: list[np.ndarray] = []
+    n_mels = 26
+    fbank = _mel_filterbank(rate, n_fft=512, n_mels=n_mels)
+    k = np.arange(14)[:, None]
+    n = np.arange(n_mels)[None, :]
+    dct_mat = np.cos(np.pi * k * (2 * n + 1) / (2 * n_mels)).astype(np.float32)
+
+    embeddings = []
     for seg in segments:
         s_idx = max(0, int((seg.start_ms / 1000.0) * rate))
         e_idx = min(samples.size, max(s_idx + 1, int((seg.end_ms / 1000.0) * rate)))
         clip = samples[s_idx:e_idx]
-        if clip.size < 32:
-            features.append(np.array([0.0, 0.0], dtype=np.float32))
-            continue
-        zcr = float(np.mean(np.abs(np.diff(np.signbit(clip)))))
-        mag = np.abs(np.fft.rfft(clip))
-        freqs = np.fft.rfftfreq(clip.size, d=1.0 / rate)
-        mag_sum = float(np.sum(mag)) + 1e-8
-        centroid = float(np.sum(freqs * mag) / mag_sum) / 4000.0
-        features.append(np.array([zcr * 4.0, centroid], dtype=np.float32))
+        embeddings.append(_extract_speaker_embedding(clip, rate, fbank, dct_mat))
 
-    feat_mat = np.vstack(features)
-    # Check if variance is large enough to warrant 2 speakers
-    spread = float(np.max(np.linalg.norm(feat_mat - np.mean(feat_mat, axis=0), axis=1)))
-    if spread < 0.12:
+    emb_mat = np.vstack(embeddings)
+    sim_mat = np.clip(np.dot(emb_mat, emb_mat.T), -1.0, 1.0)
+    dist_mat = 1.0 - sim_mat
+
+    i0, i1 = np.unravel_index(int(np.argmax(dist_mat)), dist_mat.shape)
+    if float(dist_mat[i0, i1]) < 0.04:
         return ["Speaker 1" for _ in segments]
 
-    # Simple 2-means clustering seeded by min/max feature norm
-    norms = np.linalg.norm(feat_mat, axis=1)
-    c0 = feat_mat[int(np.argmin(norms))].copy()
-    c1 = feat_mat[int(np.argmax(norms))].copy()
+    c0 = emb_mat[i0].copy()
+    c1 = emb_mat[i1].copy()
     labels = np.zeros(len(segments), dtype=int)
-    for _ in range(8):
-        d0 = np.linalg.norm(feat_mat - c0, axis=1)
-        d1 = np.linalg.norm(feat_mat - c1, axis=1)
-        labels = (d1 < d0).astype(int)
+    for it in range(15):
+        s0 = np.dot(emb_mat, c0)
+        s1 = np.dot(emb_mat, c1)
+        new_labels = (s1 > s0).astype(int)
+        if np.array_equal(new_labels, labels) and it > 0:
+            break
+        labels = new_labels
         if np.any(labels == 0):
-            c0 = np.mean(feat_mat[labels == 0], axis=0)
+            m0 = np.mean(emb_mat[labels == 0], axis=0)
+            n0 = float(np.linalg.norm(m0))
+            c0 = m0 / n0 if n0 > 1e-8 else c0
         if np.any(labels == 1):
-            c1 = np.mean(feat_mat[labels == 1], axis=0)
+            m1 = np.mean(emb_mat[labels == 1], axis=0)
+            n1 = float(np.linalg.norm(m1))
+            c1 = m1 / n1 if n1 > 1e-8 else c1
 
-    # Ensure the first speaker in the chunk is always "Speaker 1"
-    first_label = int(labels[0])
+    count0 = int(np.sum(labels == 0))
+    count1 = int(np.sum(labels == 1))
+    if count0 == 0 or count1 == 0 or (len(segments) >= 4 and min(count0, count1) < 2):
+        return ["Speaker 1" for _ in segments]
+
+    sil_scores = []
+    for idx in range(len(segments)):
+        lbl = labels[idx]
+        same_mask = labels == lbl
+        same_mask[idx] = False
+        other_mask = labels != lbl
+        a = float(np.mean(dist_mat[idx, same_mask])) if np.any(same_mask) else 0.0
+        b = float(np.mean(dist_mat[idx, other_mask])) if np.any(other_mask) else 0.0
+        denom = max(a, b)
+        sil_scores.append((b - a) / denom if denom > 1e-8 else 0.0)
+
+    if float(np.mean(sil_scores)) < 0.18:
+        return ["Speaker 1" for _ in segments]
+
+    smoothed = labels.copy()
+    for idx in range(1, len(segments) - 1):
+        if (
+            smoothed[idx - 1] == smoothed[idx + 1]
+            and smoothed[idx] != smoothed[idx - 1]
+            and (segments[idx].end_ms - segments[idx].start_ms) < 1500
+        ):
+            smoothed[idx] = smoothed[idx - 1]
+
+    first_label = int(smoothed[0])
     return [
         "Speaker 1" if int(lbl) == first_label else "Speaker 2"
-        for lbl in labels
+        for lbl in smoothed
     ]
 
 

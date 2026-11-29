@@ -341,3 +341,44 @@ async def test_retranscribe_toggles_diarization(tmp_path: Path, monkeypatch: pyt
         assert segs2[0]["speaker"] is None
 
     await test_engine.dispose()
+
+
+def test_diarizer_edge_cases(tmp_path: Path):
+    import numpy as np
+
+    from app.stt.diarize import assign_speakers
+
+    rate = 16000
+    # 1. Empty and single-segment inputs
+    silent_wav = tmp_path / "silent.wav"
+    with wave.open(str(silent_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(np.zeros(rate, dtype=np.int16).tobytes())
+
+    assert assign_speakers(silent_wav, []) == []
+    assert assign_speakers(
+        silent_wav, [TranscribedSegment(start_ms=0, end_ms=500, text="one")]
+    ) == ["Speaker 1"]
+
+    # 2. Single-speaker recording with varying amplitude should stay 1 speaker
+    t = np.linspace(0, 4.0, rate * 4, endpoint=False)
+    mono = (0.3 * np.sin(2 * np.pi * 190 * t) + 0.1 * np.sin(2 * np.pi * 380 * t))
+    mono[rate : rate * 2] *= 0.4  # quieter middle section, same speaker
+    pcm = (mono * 32767).astype(np.int16).tobytes()
+    single_wav = tmp_path / "single.wav"
+    with wave.open(str(single_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(pcm)
+
+    segs = [
+        TranscribedSegment(start_ms=0, end_ms=900, text="a"),
+        TranscribedSegment(start_ms=1000, end_ms=1900, text="b"),
+        TranscribedSegment(start_ms=2000, end_ms=2900, text="c"),
+        TranscribedSegment(start_ms=3000, end_ms=3900, text="d"),
+    ]
+    labels = assign_speakers(single_wav, segs)
+    assert labels == ["Speaker 1", "Speaker 1", "Speaker 1", "Speaker 1"]

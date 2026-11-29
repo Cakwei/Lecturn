@@ -26,3 +26,20 @@ async def test_ai_proxy_requires_key_for_cloud_providers():
             },
         )
         assert res2.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_ai_proxy_rejects_invalid_ollama_scheme():
+    app = create_app()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        res = await client.post(
+            "/api/ai/test",
+            json={
+                "provider": "ollama",
+                "model": "llama3",
+                "ollama_host": "file:///etc/passwd",
+            },
+        )
+        assert res.status_code == 400

@@ -51,6 +51,10 @@ async def init_db() -> None:
             await conn.execute(
                 text("ALTER TABLE lectures ADD COLUMN vocabulary_prompt TEXT")
             )
+        if "tags" not in existing_cols:
+            await conn.execute(
+                text("ALTER TABLE lectures ADD COLUMN tags TEXT")
+            )
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

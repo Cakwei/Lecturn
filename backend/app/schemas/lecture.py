@@ -1,5 +1,6 @@
+import json
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class LectureCreate(BaseModel):
@@ -7,6 +8,17 @@ class LectureCreate(BaseModel):
 
     title: str = Field(..., min_length=1, max_length=255)
     course: str | None = Field(default=None, max_length=120)
+    tags: list[str] = Field(default_factory=list)
+    language: str | None = Field(default=None, max_length=16)
+
+
+class LocalLectureCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    file_path: str = Field(..., min_length=1, max_length=4096)
+    title: str = Field(..., min_length=1, max_length=255)
+    course: str | None = Field(default=None, max_length=120)
+    tags: list[str] = Field(default_factory=list)
     language: str | None = Field(default=None, max_length=16)
 
 
@@ -15,6 +27,7 @@ class LectureUpdate(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=255)
     course: str | None = Field(default=None, max_length=120)
+    tags: list[str] | None = Field(default=None)
     language: str | None = Field(default=None, max_length=16)
     vocabulary_prompt: str | None = Field(default=None, max_length=2000)
 
@@ -25,6 +38,7 @@ class LectureResponse(BaseModel):
     id: str
     title: str
     course: str | None
+    tags: list[str] = Field(default_factory=list)
     original_filename: str
     mime_type: str
     file_size_bytes: int
@@ -35,6 +49,23 @@ class LectureResponse(BaseModel):
     vocabulary_prompt: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _parse_tags(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                if isinstance(parsed, list):
+                    return [str(t).strip() for t in parsed if str(t).strip()]
+            except Exception:
+                return []
+            return []
+        if isinstance(value, list):
+            return [str(t).strip() for t in value if str(t).strip()]
+        return []
 
 
 class ChunkUploadResponse(BaseModel):

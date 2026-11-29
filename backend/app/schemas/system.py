@@ -14,3 +14,17 @@ class SystemCapabilitiesResponse(BaseModel):
     recommended_device: str
     recommended_compute_type: str
     default_whisper_model: str
+
+
+class StorageUsageResponse(BaseModel):
+    media_bytes: int
+    chunks_bytes: int
+    slides_bytes: int
+    models_bytes: int
+    db_bytes: int
+    total_bytes: int
+
+
+class ChunkCleanupResponse(BaseModel):
+    cleaned_lectures: int
+    freed_bytes: int

@@ -28,6 +28,7 @@ from app.schemas.lecture import (
     ChunkUploadResponse,
     LectureResponse,
     LectureUpdate,
+    LocalLectureCreate,
     TranscriptSegmentResponse,
     TranscriptSegmentUpdate,
 )
@@ -41,8 +42,35 @@ MAX_CHUNK_BYTES = 64 * 1024 * 1024  # 64 MiB
 _upload_locks: dict[str, asyncio.Lock] = {}
 
 
+ALLOWED_MEDIA_EXTENSIONS = {
+    ".mp3",
+    ".wav",
+    ".m4a",
+    ".mp4",
+    ".mkv",
+    ".webm",
+    ".ogg",
+    ".opus",
+    ".flac",
+    ".aac",
+    ".mov",
+    ".m4v",
+    ".avi",
+    ".wma",
+}
+
+
 def _safe_filename(name: str) -> str:
     return Path(name).name or "lecture.bin"
+
+
+def _validate_media_filename(name: str) -> None:
+    ext = Path(name).suffix.lower()
+    if ext not in ALLOWED_MEDIA_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"Unsupported media format '{ext or 'unknown'}'. Allowed: {', '.join(sorted(ALLOWED_MEDIA_EXTENSIONS))}",
+        )
 
 
 @router.get("", response_model=list[LectureResponse])
@@ -64,6 +92,7 @@ async def upload_lecture(
     settings.ensure_dirs()
     lecture_id = str(uuid4())
     safe_name = _safe_filename(file.filename or "lecture.mp3")
+    _validate_media_filename(safe_name)
     dest_path = settings.media_dir / f"{lecture_id}_{safe_name}"
 
     total_bytes = 0
@@ -102,6 +131,52 @@ async def upload_lecture(
     return lecture
 
 
+@router.post(
+    "/local", response_model=LectureResponse, status_code=status.HTTP_201_CREATED
+)
+async def register_local_lecture(
+    payload: LocalLectureCreate, db: DbDep
+) -> Lecture:
+    """Zero-copy import of a local media file for desktop runtime (loopback only)."""
+    if settings.host not in ("127.0.0.1", "localhost", "::1"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Zero-copy local path import is disabled on non-loopback servers",
+        )
+    resolved = Path(payload.file_path).expanduser().resolve()
+    if not resolved.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Local media file not found",
+        )
+    _validate_media_filename(resolved.name)
+    file_size = resolved.stat().st_size
+    if file_size > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Local media file exceeds maximum allowed size",
+        )
+    mime_type = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
+    lecture = Lecture(
+        id=str(uuid4()),
+        title=payload.title.strip(),
+        course=payload.course.strip() if payload.course else None,
+        tags=json.dumps(
+            list(dict.fromkeys(t.strip() for t in payload.tags if t.strip()))
+        ),
+        original_filename=resolved.name,
+        media_path=str(resolved),
+        mime_type=mime_type,
+        file_size_bytes=file_size,
+        status="uploaded",
+        language=payload.language,
+    )
+    db.add(lecture)
+    await db.commit()
+    await db.refresh(lecture)
+    return lecture
+
+
 @router.post("/uploads/init", response_model=ChunkUploadResponse)
 async def init_chunked_upload(
     filename: Annotated[str, Form(...)],
@@ -118,6 +193,7 @@ async def init_chunked_upload(
     session_dir.mkdir(parents=True, exist_ok=True)
 
     safe_name = _safe_filename(filename)
+    _validate_media_filename(safe_name)
     resolved_mime = (
         mime_type or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
     )
@@ -260,7 +336,19 @@ async def update_lecture(
         )
 
     for field, value in payload.model_dump(exclude_unset=True).items():
-        setattr(lecture, field, value)
+        if field == "tags":
+            cleaned = list(
+                dict.fromkeys(str(t).strip() for t in (value or []) if str(t).strip())
+            )
+            setattr(lecture, "tags", json.dumps(cleaned))
+        elif field == "course":
+            setattr(
+                lecture,
+                "course",
+                value.strip() if isinstance(value, str) and value.strip() else None,
+            )
+        else:
+            setattr(lecture, field, value)
 
     await db.commit()
     await db.refresh(lecture)
@@ -277,7 +365,9 @@ async def delete_lecture(lecture_id: str, db: DbDep) -> None:
         )
 
     if lecture.media_path:
-        Path(lecture.media_path).unlink(missing_ok=True)
+        media_p = Path(lecture.media_path).resolve()
+        if media_p.is_relative_to(settings.media_dir.resolve()):
+            media_p.unlink(missing_ok=True)
     shutil.rmtree(settings.chunks_dir / lecture_id, ignore_errors=True)
     shutil.rmtree(settings.slides_dir / lecture_id, ignore_errors=True)
 

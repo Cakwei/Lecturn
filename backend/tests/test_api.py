@@ -177,3 +177,175 @@ async def test_update_transcript_segment(client: AsyncClient):
         json={"text": "Nope"},
     )
     assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_storage_cleanup_and_local_import(client: AsyncClient, tmp_path: Path):
+    import app.db.database as db_mod
+    from app.db.models import Lecture
+
+    done_chunks = settings.chunks_dir / "lec-done-cleanup"
+    done_chunks.mkdir(parents=True, exist_ok=True)
+    (done_chunks / "0.wav").write_bytes(b"a" * 1024)
+
+    pending_chunks = settings.chunks_dir / "lec-pending-keep"
+    pending_chunks.mkdir(parents=True, exist_ok=True)
+    (pending_chunks / "0.wav").write_bytes(b"b" * 512)
+
+    async with db_mod.async_session_factory() as db:
+        db.add_all(
+            [
+                Lecture(
+                    id="lec-done-cleanup",
+                    title="Done Lecture",
+                    original_filename="done.wav",
+                    mime_type="audio/wav",
+                    file_size_bytes=1024,
+                    status="completed",
+                ),
+                Lecture(
+                    id="lec-pending-keep",
+                    title="Pending Lecture",
+                    original_filename="pending.wav",
+                    mime_type="audio/wav",
+                    file_size_bytes=512,
+                    status="queued",
+                ),
+            ]
+        )
+        await db.commit()
+
+    storage_res = await client.get("/api/system/storage")
+    assert storage_res.status_code == 200
+    storage = storage_res.json()
+    assert storage["chunks_bytes"] == 1536
+    assert (
+        storage["total_bytes"]
+        == storage["media_bytes"]
+        + storage["chunks_bytes"]
+        + storage["slides_bytes"]
+        + storage["models_bytes"]
+        + storage["db_bytes"]
+    )
+
+    cleanup_res = await client.post("/api/system/storage/cleanup-chunks")
+    assert cleanup_res.status_code == 200
+    cleanup = cleanup_res.json()
+    assert cleanup["cleaned_lectures"] == 1
+    assert cleanup["freed_bytes"] == 1024
+    assert not done_chunks.exists()
+    assert pending_chunks.exists()
+
+    external_dir = tmp_path / "external_media"
+    external_dir.mkdir(parents=True, exist_ok=True)
+    external_file = external_dir / "local_lecture.mp4"
+    external_file.write_bytes(b"local-video-data")
+
+    local_res = await client.post(
+        "/api/lectures/local",
+        json={"file_path": str(external_file), "title": "Local Zero Copy"},
+    )
+    assert local_res.status_code == 201
+    local_data = local_res.json()
+    assert local_data["title"] == "Local Zero Copy"
+    assert local_data["file_size_bytes"] == len(b"local-video-data")
+
+    media_res = await client.get(f"/api/lectures/{local_data['id']}/media")
+    assert media_res.status_code == 200
+    assert media_res.content == b"local-video-data"
+
+    del_res = await client.delete(f"/api/lectures/{local_data['id']}")
+    assert del_res.status_code == 204
+    assert external_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_unsupported_media_format_rejected(client: AsyncClient, tmp_path: Path):
+    res_upload = await client.post(
+        "/api/lectures",
+        data={"title": "Notes PDF"},
+        files={"file": ("notes.pdf", b"%PDF-1.4", "application/pdf")},
+    )
+    assert res_upload.status_code == 415
+
+    res_init = await client.post(
+        "/api/lectures/uploads/init",
+        data={"filename": "notes.txt", "total_bytes": "12", "title": "Plain Text"},
+    )
+    assert res_init.status_code == 415
+
+    bad_file = tmp_path / "readme.txt"
+    bad_file.write_text("hello")
+    res_local = await client.post(
+        "/api/lectures/local",
+        json={"file_path": str(bad_file), "title": "Bad Local"},
+    )
+    assert res_local.status_code == 415
+
+
+@pytest.mark.asyncio
+async def test_local_import_guards_and_range_error(
+    client: AsyncClient, tmp_path: Path, monkeypatch
+):
+    missing_res = await client.post(
+        "/api/lectures/local",
+        json={"file_path": str(tmp_path / "missing.mp3"), "title": "Missing"},
+    )
+    assert missing_res.status_code == 404
+
+    monkeypatch.setattr(settings, "host", "0.0.0.0")
+    forbidden_res = await client.post(
+        "/api/lectures/local",
+        json={"file_path": str(tmp_path / "any.mp3"), "title": "Forbidden"},
+    )
+    assert forbidden_res.status_code == 403
+    monkeypatch.setattr(settings, "host", "127.0.0.1")
+
+    up_res = await client.post(
+        "/api/lectures",
+        data={"title": "Range Test"},
+        files={"file": ("range.mp3", b"0123456789", "audio/mpeg")},
+    )
+    assert up_res.status_code == 201
+    lec_id = up_res.json()["id"]
+
+    bad_range = await client.get(
+        f"/api/lectures/{lec_id}/media",
+        headers={"Range": "bytes=999-1200"},
+    )
+    assert bad_range.status_code == 416
+
+
+@pytest.mark.asyncio
+async def test_lecture_tags_normalization_and_ensure_storage(client: AsyncClient):
+    up_res = await client.post(
+        "/api/lectures",
+        data={"title": "Org Test", "course": "CS 101"},
+        files={"file": ("org.mp3", b"abc", "audio/mpeg")},
+    )
+    assert up_res.status_code == 201
+    lec_id = up_res.json()["id"]
+
+    patch_res = await client.patch(
+        f"/api/lectures/{lec_id}",
+        json={"course": "   ", "tags": [" ml ", "ml", "", "  ", "exam"]},
+    )
+    assert patch_res.status_code == 200
+    data = patch_res.json()
+    assert data["course"] is None
+    assert data["tags"] == ["ml", "exam"]
+
+    ok_storage = await client.post("/api/system/ensure-storage")
+    assert ok_storage.status_code == 200
+    assert ok_storage.json() == {"recreated": False}
+
+    import app.db.database as db_mod
+
+    db_path = Path(str(db_mod.engine.url.database))
+    assert db_path.is_file()
+    db_path.unlink()
+
+    recreated_res = await client.post("/api/system/ensure-storage")
+    assert recreated_res.status_code == 200
+    assert recreated_res.json() == {"recreated": True}
+    assert db_path.is_file()
