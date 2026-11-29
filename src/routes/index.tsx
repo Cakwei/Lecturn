@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
-import { BookOpen, FileAudio, Library } from "lucide-react";
+import { BookOpen, FileAudio, Library, Loader2, Settings } from "lucide-react";
 import type * as React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
@@ -61,6 +61,8 @@ function LectureWorkspace() {
 	const mobileTab = useStore(workspaceStore, (s) => s.mobileTab);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [baseUrlReady, setBaseUrlReady] = useState(false);
+	const [backendReady, setBackendReady] = useState(false);
+	const [bypassLoadingScreen, setBypassLoadingScreen] = useState(false);
 	const [paneWidths, setPaneWidths] = useState(loadPaneWidths);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const resizeCleanupRef = useRef<(() => void) | null>(null);
@@ -162,14 +164,16 @@ function LectureWorkspace() {
 	const {
 		data: lectures = [],
 		isLoading,
+		isSuccess: lecturesSuccess,
 		isError: lecturesError,
 		refetch: refetchLectures,
 	} = useQuery({
 		queryKey: ["lectures"],
 		queryFn: () => lectureApi.listLectures(),
 		enabled: baseUrlReady,
+		retry: 1,
 		refetchInterval: (q) => {
-			if (q.state.status === "error") return 3000;
+			if (q.state.status === "error") return 2000;
 			const hasActive = q.state.data?.some(
 				(l) => l.status === "chunking" || l.status === "transcribing",
 			);
@@ -177,12 +181,18 @@ function LectureWorkspace() {
 		},
 	});
 
-	const { data: backendStatus } = useQuery({
+	useEffect(() => {
+		if (lecturesSuccess) {
+			setBackendReady(true);
+		}
+	}, [lecturesSuccess]);
+
+	const { data: backendStatus, refetch: refetchBackendStatus } = useQuery({
 		queryKey: ["tauri-backend-status"],
 		queryFn: () => platformAdapter.getBackendStatus(),
 		enabled:
-			baseUrlReady && platformAdapter.kind === "tauri-desktop" && lecturesError,
-		refetchInterval: 2000,
+			baseUrlReady && platformAdapter.kind === "tauri-desktop" && !backendReady,
+		refetchInterval: 1500,
 	});
 
 	useEffect(() => {
@@ -210,6 +220,73 @@ function LectureWorkspace() {
 	const setMobileTab = (tab: MobileTab) => {
 		workspaceStore.setState((prev) => ({ ...prev, mobileTab: tab }));
 	};
+
+	if (!backendReady && !bypassLoadingScreen) {
+		const isErr = backendStatus?.stage === "error";
+		const statusMessage =
+			backendStatus?.message ||
+			(baseUrlReady
+				? "Connecting to Lecturn backend..."
+				: "Loading workspace configuration...");
+
+		return (
+			<div className="flex h-dvh flex-col items-center justify-center bg-background p-6 text-foreground">
+				<div className="w-full max-w-md space-y-5 rounded-xl border border-border bg-card p-8 text-center shadow-sm">
+					<div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
+						{isErr ? (
+							<FileAudio className="size-6 text-destructive" />
+						) : (
+							<Loader2 className="size-6 animate-spin" />
+						)}
+					</div>
+
+					<div className="space-y-1.5">
+						<h1 className="text-lg font-semibold tracking-tight">Lecturn</h1>
+						<p
+							className={`text-xs leading-relaxed ${
+								isErr ? "text-destructive" : "text-muted-foreground"
+							}`}
+						>
+							{statusMessage}
+						</p>
+					</div>
+
+					<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+						<Button
+							variant="outline"
+							size="sm"
+							onClick={() => {
+								void refetchBackendStatus();
+								void refetchLectures();
+							}}
+						>
+							Retry
+						</Button>
+						<Button
+							variant="outline"
+							size="sm"
+							onClick={() => setSettingsOpen(true)}
+						>
+							<Settings className="size-3.5" />
+							Settings
+						</Button>
+						<Button
+							variant="ghost"
+							size="sm"
+							onClick={() => setBypassLoadingScreen(true)}
+						>
+							Continue to Workspace
+						</Button>
+					</div>
+				</div>
+
+				<SettingsDialog
+					open={settingsOpen}
+					onClose={() => setSettingsOpen(false)}
+				/>
+			</div>
+		);
+	}
 
 	return (
 		<div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
