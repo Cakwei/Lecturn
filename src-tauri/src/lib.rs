@@ -154,6 +154,16 @@ fn ensure_packaged_venv(
       "installing",
       "Installing backend & Whisper dependencies (first launch may take a few minutes)...",
     );
+    let has_pip = Command::new(&py_path)
+      .args(["-m", "pip", "--version"])
+      .output()
+      .map(|o| o.status.success())
+      .unwrap_or(false);
+    if !has_pip {
+      let _ = Command::new(&py_path)
+        .args(["-m", "ensurepip", "--upgrade"])
+        .output();
+    }
     let req = backend_dir.join("requirements.txt");
     let req_stt = backend_dir.join("requirements-stt.txt");
     let mut pip_args = vec![
