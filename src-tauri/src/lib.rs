@@ -30,6 +30,86 @@ fn find_backend_dir(app: &AppHandle) -> Option<PathBuf> {
   candidates.into_iter().find(|dir| dir.join("app").is_dir())
 }
 
+fn venv_python_path(venv_dir: &std::path::Path) -> PathBuf {
+  if cfg!(target_os = "windows") {
+    venv_dir.join("Scripts").join("python.exe")
+  } else {
+    venv_dir.join("bin").join("python")
+  }
+}
+
+fn find_system_python() -> Option<PathBuf> {
+  #[cfg(not(target_os = "windows"))]
+  let candidates = [
+    "python3",
+    "/opt/homebrew/bin/python3",
+    "/usr/local/bin/python3",
+    "/usr/bin/python3",
+    "python",
+  ];
+  #[cfg(target_os = "windows")]
+  let candidates = ["python", "python3"];
+
+  for c in candidates {
+    let ok = Command::new(c)
+      .arg("--version")
+      .output()
+      .map(|o| o.status.success())
+      .unwrap_or(false);
+    if ok {
+      return Some(PathBuf::from(c));
+    }
+  }
+  None
+}
+
+fn ensure_packaged_venv(
+  backend_dir: &std::path::Path,
+  app_data_dir: &std::path::Path,
+) -> Option<PathBuf> {
+  let venv_dir = app_data_dir.join("backend-venv");
+  let py_path = venv_python_path(&venv_dir);
+
+  if !py_path.is_file() {
+    let sys_py = find_system_python()?;
+    let status = Command::new(sys_py)
+      .args(["-m", "venv", &venv_dir.to_string_lossy()])
+      .status()
+      .ok()?;
+    if !status.success() {
+      return None;
+    }
+  }
+
+  let has_uvicorn = Command::new(&py_path)
+    .args(["-c", "import uvicorn, fastapi"])
+    .output()
+    .map(|o| o.status.success())
+    .unwrap_or(false);
+
+  if !has_uvicorn {
+    let req = backend_dir.join("requirements.txt");
+    let req_stt = backend_dir.join("requirements-stt.txt");
+    let mut pip_args = vec![
+      "-m".to_string(),
+      "pip".to_string(),
+      "install".to_string(),
+      "-r".to_string(),
+      req.to_string_lossy().to_string(),
+    ];
+    if req_stt.is_file() {
+      pip_args.push("-r".to_string());
+      pip_args.push(req_stt.to_string_lossy().to_string());
+    }
+    let status = Command::new(&py_path).args(&pip_args).status().ok()?;
+    if !status.success() {
+      return None;
+    }
+  }
+
+  Some(py_path)
+}
+
 fn spawn_local_backend(app: &AppHandle) -> Option<Child> {
   // If a backend is already running on 127.0.0.1:8765, reuse it
   if TcpStream::connect("127.0.0.1:8765").is_ok() {
@@ -37,25 +117,29 @@ fn spawn_local_backend(app: &AppHandle) -> Option<Child> {
   }
 
   let backend_dir = find_backend_dir(app)?;
-  let uvicorn_path = if cfg!(target_os = "windows") {
-    backend_dir.join(".venv").join("Scripts").join("uvicorn.exe")
+  let app_data_dir = app.path().app_data_dir().ok()?;
+  let _ = std::fs::create_dir_all(&app_data_dir);
+
+  let dev_py = venv_python_path(&backend_dir.join(".venv"));
+  let py_path = if dev_py.is_file() {
+    dev_py
   } else {
-    backend_dir.join(".venv").join("bin").join("uvicorn")
+    ensure_packaged_venv(&backend_dir, &app_data_dir)?
   };
 
-  if !uvicorn_path.is_file() {
-    return None;
-  }
-
-  let mut cmd = Command::new(uvicorn_path);
+  let mut cmd = Command::new(py_path);
   cmd
-    .args(["app.main:app", "--host", "127.0.0.1", "--port", "8765"])
-    .current_dir(backend_dir);
-
-  if let Ok(app_data_dir) = app.path().app_data_dir() {
-    let _ = std::fs::create_dir_all(&app_data_dir);
-    cmd.env("LECTURE_TRANSCRIBE_DATA_DIR", app_data_dir);
-  }
+    .args([
+      "-m",
+      "uvicorn",
+      "app.main:app",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "8765",
+    ])
+    .current_dir(backend_dir)
+    .env("LECTURE_TRANSCRIBE_DATA_DIR", app_data_dir);
 
   cmd.spawn().ok()
 }
@@ -485,11 +569,16 @@ pub fn run() {
       }
 
       #[cfg(desktop)]
-      if let Some(child) = spawn_local_backend(app.handle()) {
-        let state = app.state::<BackendProcess>();
-        if let Ok(mut guard) = state.0.lock() {
-          *guard = Some(child);
-        }
+      {
+        let app_handle = app.handle().clone();
+        std::thread::spawn(move || {
+          if let Some(child) = spawn_local_backend(&app_handle) {
+            let state = app_handle.state::<BackendProcess>();
+            if let Ok(mut guard) = state.0.lock() {
+              *guard = Some(child);
+            }
+          }
+        });
       }
 
       Ok(())

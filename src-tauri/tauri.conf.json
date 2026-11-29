@@ -29,6 +29,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../backend/app": "backend/app",
+      "../backend/requirements.txt": "backend/requirements.txt",
+      "../backend/requirements-stt.txt": "backend/requirements-stt.txt",
+      "../backend/bootstrap.py": "backend/bootstrap.py"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
