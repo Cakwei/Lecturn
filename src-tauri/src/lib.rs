@@ -92,6 +92,21 @@ fn ensure_packaged_venv(
   let venv_dir = app_data_dir.join("backend-venv");
   let py_path = venv_python_path(&venv_dir);
 
+  // Recreate stale venvs created with Python < 3.10 (e.g. macOS CLT Python 3.9)
+  if py_path.is_file() {
+    let is_py310_plus = Command::new(&py_path)
+      .args([
+        "-c",
+        "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)",
+      ])
+      .output()
+      .map(|o| o.status.success())
+      .unwrap_or(false);
+    if !is_py310_plus {
+      let _ = std::fs::remove_dir_all(&venv_dir);
+    }
+  }
+
   if !py_path.is_file() {
     set_backend_status(app, "installing", "Creating Python environment...");
     let sys_py = find_system_python().ok_or_else(|| {
