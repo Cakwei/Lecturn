@@ -23,10 +23,28 @@ fn set_backend_status(app: &AppHandle, stage: &str, message: impl Into<String>) 
   }
 }
 
-#[derive(serde::Serialize)]
-struct StrongholdVaultConfig {
-  vault_path: String,
-  vault_password: String,
+#[tauri::command]
+fn get_secret(key: String) -> Result<Option<String>, String> {
+  let entry = keyring::Entry::new("lecturn", key.trim()).map_err(|e| e.to_string())?;
+  match entry.get_password() {
+    Ok(val) => Ok(if val.is_empty() { None } else { Some(val) }),
+    Err(keyring::Error::NoEntry) => Ok(None),
+    Err(e) => Err(e.to_string()),
+  }
+}
+
+#[tauri::command]
+fn set_secret(key: String, value: String) -> Result<(), String> {
+  let entry = keyring::Entry::new("lecturn", key.trim()).map_err(|e| e.to_string())?;
+  let trimmed = value.trim();
+  if trimmed.is_empty() {
+    match entry.delete_credential() {
+      Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+      Err(e) => Err(e.to_string()),
+    }
+  } else {
+    entry.set_password(trimmed).map_err(|e| e.to_string())
+  }
 }
 
 fn find_backend_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -242,73 +260,6 @@ fn get_backend_status(state: tauri::State<'_, BackendStatusState>) -> BackendSta
       stage: "error".to_string(),
       message: "Backend state unavailable".to_string(),
     })
-}
-
-fn generate_random_hex_key() -> Result<String, String> {
-  #[cfg(unix)]
-  {
-    use std::io::Read;
-    let mut buf = [0u8; 32];
-    let mut f = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
-    f.read_exact(&mut buf).map_err(|e| e.to_string())?;
-    return Ok(buf.iter().map(|b| format!("{:02x}", b)).collect());
-  }
-  #[cfg(not(unix))]
-  {
-    let out = Command::new("powershell")
-      .args([
-        "-NoProfile",
-        "-Command",
-        "$b = New-Object byte[] 32; [System.Security.Cryptography.RandomNumberGenerator]::Fill($b); ($b | ForEach-Object { $_.ToString('x2') }) -join ''",
-      ])
-      .output()
-      .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-      return Err("Failed to generate Stronghold vault key".into());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-  }
-}
-
-#[tauri::command]
-fn get_stronghold_vault_config(app: AppHandle) -> Result<StrongholdVaultConfig, String> {
-  let dir = app
-    .path()
-    .app_local_data_dir()
-    .map_err(|e| e.to_string())?;
-  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-
-  let vault_path = dir.join("vault.hold");
-  let key_path = dir.join("vault_key.bin");
-
-  // Preserve compatibility for existing vaults created before per-install keys
-  if vault_path.is_file() && !key_path.is_file() {
-    return Ok(StrongholdVaultConfig {
-      vault_path: vault_path.to_string_lossy().to_string(),
-      vault_password: "lecture-transcribe-local-vault".to_string(),
-    });
-  }
-
-  let password = if key_path.is_file() {
-    std::fs::read_to_string(&key_path)
-      .map_err(|e| e.to_string())?
-      .trim()
-      .to_string()
-  } else {
-    let generated = generate_random_hex_key()?;
-    std::fs::write(&key_path, generated.as_bytes()).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-      use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
-    }
-    generated
-  };
-
-  Ok(StrongholdVaultConfig {
-    vault_path: vault_path.to_string_lossy().to_string(),
-    vault_password: password,
-  })
 }
 
 #[tauri::command]
@@ -653,7 +604,8 @@ pub fn run() {
       message: String::new(),
     })))
     .invoke_handler(tauri::generate_handler![
-      get_stronghold_vault_config,
+      get_secret,
+      set_secret,
       get_default_export_dir,
       pick_export_directory,
       save_export_file,
@@ -671,14 +623,6 @@ pub fn run() {
           })
           .build(),
       )?;
-
-      if let Ok(salt_dir) = app.path().app_local_data_dir() {
-        let _ = std::fs::create_dir_all(&salt_dir);
-        let salt_path = salt_dir.join("stronghold_salt.txt");
-        app.handle().plugin(
-          tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build(),
-        )?;
-      }
 
       #[cfg(desktop)]
       {

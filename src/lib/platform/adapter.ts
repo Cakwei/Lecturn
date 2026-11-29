@@ -37,7 +37,6 @@ export interface PlatformAdapter {
 const API_URL_STORAGE_KEY = "lecture_transcribe.api_base_url";
 const EXPORT_DIR_STORAGE_KEY = "lecture_transcribe.export_dir";
 const DEFAULT_LOCAL_API_URL = "http://127.0.0.1:8765";
-const STRONGHOLD_CLIENT = "lecture-transcribe";
 const webMemorySecrets = new Map<string, string>();
 
 interface TauriInternals {
@@ -49,38 +48,6 @@ function getTauriInternals(): TauriInternals | null {
 	if (typeof window === "undefined") return null;
 	const win = window as unknown as { __TAURI_INTERNALS__?: TauriInternals };
 	return win.__TAURI_INTERNALS__ ?? null;
-}
-
-let strongholdCtxPromise: Promise<{
-	stronghold: { save: () => Promise<void> };
-	store: {
-		get: (key: string) => Promise<Uint8Array | null>;
-		insert: (key: string, value: number[]) => Promise<void>;
-		remove: (key: string) => Promise<Uint8Array | null>;
-	};
-}> | null = null;
-
-async function getStrongholdStore() {
-	if (!strongholdCtxPromise) {
-		strongholdCtxPromise = (async () => {
-			const { Stronghold } = await import("@tauri-apps/plugin-stronghold");
-			const tauri = getTauriInternals();
-			if (!tauri) throw new Error("Stronghold requires Tauri runtime");
-			const cfg = await tauri.invoke<{
-				vault_path: string;
-				vault_password: string;
-			}>("get_stronghold_vault_config");
-			const stronghold = await Stronghold.load(
-				cfg.vault_path,
-				cfg.vault_password,
-			);
-			const client = await stronghold
-				.loadClient(STRONGHOLD_CLIENT)
-				.catch(() => stronghold.createClient(STRONGHOLD_CLIENT));
-			return { stronghold, store: client.getStore() };
-		})();
-	}
-	return strongholdCtxPromise;
 }
 
 export const platformAdapter: PlatformAdapter = {
@@ -144,12 +111,10 @@ export const platformAdapter: PlatformAdapter = {
 	},
 
 	async getSecret(key: string): Promise<string | null> {
-		if (getTauriInternals()) {
+		const tauri = getTauriInternals();
+		if (tauri) {
 			try {
-				const { store } = await getStrongholdStore();
-				const raw = await store.get(key);
-				if (!raw || raw.length === 0) return null;
-				return new TextDecoder().decode(new Uint8Array(raw));
+				return await tauri.invoke<string | null>("get_secret", { key });
 			} catch {
 				return null;
 			}
@@ -158,15 +123,9 @@ export const platformAdapter: PlatformAdapter = {
 	},
 
 	async setSecret(key: string, value: string): Promise<void> {
-		if (getTauriInternals()) {
-			const { stronghold, store } = await getStrongholdStore();
-			if (value.trim()) {
-				const encoded = Array.from(new TextEncoder().encode(value.trim()));
-				await store.insert(key, encoded);
-			} else {
-				await store.remove(key);
-			}
-			await stronghold.save();
+		const tauri = getTauriInternals();
+		if (tauri) {
+			await tauri.invoke("set_secret", { key, value });
 			return;
 		}
 		if (value.trim()) {
