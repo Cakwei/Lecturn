@@ -1,7 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
-import { BookOpen, FileAudio, Library, Loader2, Settings } from "lucide-react";
+import {
+	BookOpen,
+	FileAudio,
+	Library,
+	Moon,
+	RefreshCw,
+	Settings,
+	Sun,
+} from "lucide-react";
 import type * as React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
@@ -16,6 +24,7 @@ import {
 	hydrateAiSecrets,
 	type MobileTab,
 	setActiveLecture,
+	toggleTheme,
 	workspaceStore,
 } from "#/stores/workspace.ts";
 
@@ -59,6 +68,11 @@ export const Route = createFileRoute("/")({ component: LectureWorkspace });
 function LectureWorkspace() {
 	const activeLectureId = useStore(workspaceStore, (s) => s.activeLectureId);
 	const mobileTab = useStore(workspaceStore, (s) => s.mobileTab);
+	const theme = useStore(workspaceStore, (s) => s.theme);
+
+	useEffect(() => {
+		document.documentElement.classList.toggle("dark", theme === "dark");
+	}, [theme]);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [baseUrlReady, setBaseUrlReady] = useState(false);
 	const [backendReady, setBackendReady] = useState(false);
@@ -228,25 +242,131 @@ function LectureWorkspace() {
 			(baseUrlReady
 				? "Connecting to Lecturn backend..."
 				: "Loading workspace configuration...");
+		const stageLabel = isErr
+			? "Connection Issue"
+			: backendStatus?.stage === "installing"
+				? "First-Time Setup"
+				: "Starting Up";
 
 		return (
-			<div className="flex h-dvh flex-col items-center justify-center bg-background p-6 text-foreground">
-				<div className="w-full max-w-md space-y-5 rounded-xl border border-border bg-card p-8 text-center shadow-sm">
-					<div className="mx-auto flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary">
-						{isErr ? (
-							<FileAudio className="size-6 text-destructive" />
-						) : (
-							<Loader2 className="size-6 animate-spin" />
-						)}
+			<div className="relative flex h-dvh flex-col items-center justify-center overflow-hidden bg-background p-6 text-foreground">
+				{/* Subtle ambient glow */}
+				<div
+					aria-hidden="true"
+					className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,hsl(var(--primary)/0.14),transparent_60%)]"
+				/>
+
+				<div className="relative w-full max-w-md space-y-6 rounded-2xl border border-border/70 bg-card/85 p-8 shadow-2xl backdrop-blur-md">
+					<div className="flex items-center justify-between">
+						<div className="flex items-center gap-2.5">
+							<img
+								src="/lecturn-logo.png"
+								alt="Lecturn"
+								className="size-8 rounded-lg shadow-sm"
+							/>
+							<span className="text-base font-semibold tracking-tight">
+								Lecturn
+							</span>
+						</div>
+						<div className="flex items-center gap-1.5">
+							<span
+								className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+									isErr
+										? "bg-destructive/15 text-destructive"
+										: "bg-primary/15 text-primary"
+								}`}
+							>
+								<span
+									className={`size-1.5 rounded-full ${
+										isErr ? "bg-destructive" : "animate-pulse bg-primary"
+									}`}
+								/>
+								{stageLabel}
+							</span>
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-xs"
+								onClick={toggleTheme}
+								aria-label={
+									theme === "dark"
+										? "Switch to light mode"
+										: "Switch to dark mode"
+								}
+								title={
+									theme === "dark"
+										? "Switch to light mode"
+										: "Switch to dark mode"
+								}
+							>
+								{theme === "dark" ? (
+									<Sun className="size-3.5" />
+								) : (
+									<Moon className="size-3.5" />
+								)}
+							</Button>
+						</div>
 					</div>
 
-					<div className="space-y-1.5">
-						<h1 className="text-lg font-semibold tracking-tight">Lecturn</h1>
-						<p
-							className={`text-xs leading-relaxed ${
-								isErr ? "text-destructive" : "text-muted-foreground"
+					{/* Animated Pixel Character Track */}
+					<div className="relative h-16 w-full overflow-hidden rounded-xl border border-border/60 bg-muted/40">
+						{/* Pixel ground line */}
+						<div className="absolute inset-x-4 bottom-2.5 h-0.5 bg-[repeating-linear-gradient(to_right,hsl(var(--muted-foreground)/0.3)_0_6px,transparent_6px_12px)]" />
+
+						<div
+							className={`absolute bottom-2.5 left-0 ${
+								isErr ? "translate-x-36" : "animate-pixel-walk"
 							}`}
 						>
+							<svg
+								width="32"
+								height="32"
+								viewBox="0 0 16 16"
+								shapeRendering="crispEdges"
+								aria-hidden="true"
+								className="drop-shadow-sm"
+							>
+								{/* Head / Hood */}
+								<rect x="5" y="1" width="6" height="1" fill="#0f766e" />
+								<rect x="4" y="2" width="8" height="4" fill="#14b8a6" />
+								{/* Face + Visor */}
+								<rect x="6" y="3" width="5" height="2" fill="#0f172a" />
+								<rect x="9" y="3" width="1" height="1" fill="#5eead4" />
+								{/* Body / Backpack */}
+								<rect x="3" y="6" width="2" height="4" fill="#0f766e" />
+								<rect x="5" y="6" width="6" height="5" fill="#2dd4bf" />
+								{/* Tiny glowing note/arm */}
+								<rect x="11" y="7" width="2" height="2" fill="#99f6e4" />
+								{/* Alternating pixel legs */}
+								<rect
+									x="5"
+									y="11"
+									width="2"
+									height="3"
+									fill="#0f172a"
+									className={isErr ? "" : "animate-pixel-leg-a"}
+								/>
+								<rect
+									x="9"
+									y="11"
+									width="2"
+									height="3"
+									fill="#0f172a"
+									className={isErr ? "" : "animate-pixel-leg-b"}
+								/>
+							</svg>
+						</div>
+					</div>
+
+					<div className="space-y-1.5 text-center">
+						<p
+							className={`text-sm font-medium ${
+								isErr ? "text-destructive" : "text-foreground"
+							}`}
+						>
+							{isErr ? "Backend could not start" : "Preparing your workspace"}
+						</p>
+						<p className="text-xs leading-relaxed text-muted-foreground">
 							{statusMessage}
 						</p>
 					</div>
@@ -260,6 +380,7 @@ function LectureWorkspace() {
 								void refetchLectures();
 							}}
 						>
+							<RefreshCw className="size-3.5" />
 							Retry
 						</Button>
 						<Button
@@ -275,7 +396,7 @@ function LectureWorkspace() {
 							size="sm"
 							onClick={() => setBypassLoadingScreen(true)}
 						>
-							Continue to Workspace
+							Continue
 						</Button>
 					</div>
 				</div>

@@ -1,6 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useStore } from "@tanstack/react-store";
-import { FileAudio, Plus, Settings, Trash2, UploadCloud } from "lucide-react";
+import {
+	FileAudio,
+	Moon,
+	Plus,
+	Settings,
+	Sun,
+	Trash2,
+	UploadCloud,
+} from "lucide-react";
 import type * as React from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
@@ -8,7 +16,11 @@ import { Input } from "#/components/ui/input.tsx";
 import { formatTimestamp } from "#/lib/ai/windowing.ts";
 import { lectureApi } from "#/lib/api/client.ts";
 import type { Lecture } from "#/lib/api/types.ts";
-import { setActiveLecture, workspaceStore } from "#/stores/workspace.ts";
+import {
+	setActiveLecture,
+	toggleTheme,
+	workspaceStore,
+} from "#/stores/workspace.ts";
 
 interface LectureSidebarProps {
 	lectures: Lecture[];
@@ -43,6 +55,7 @@ export function LectureSidebar({
 }: LectureSidebarProps) {
 	const queryClient = useQueryClient();
 	const activeLectureId = useStore(workspaceStore, (s) => s.activeLectureId);
+	const theme = useStore(workspaceStore, (s) => s.theme);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const dupDialogRef = useRef<HTMLDialogElement>(null);
 	const deleteDialogRef = useRef<HTMLDialogElement>(null);
@@ -225,21 +238,47 @@ export function LectureSidebar({
 			)}
 
 			<div className="flex items-center justify-between border-b border-border px-4 py-3">
-				<div>
-					<h1 className="text-sm font-semibold tracking-tight">Lecturn</h1>
-					<p className="text-xs text-muted-foreground">
-						3+ hour study workspace
-					</p>
+				<div className="flex items-center gap-2.5">
+					<img
+						src="/lecturn-logo.png"
+						alt="Lecturn"
+						className="size-7 rounded-md shadow-xs"
+					/>
+					<div>
+						<h1 className="text-sm font-semibold tracking-tight">Lecturn</h1>
+						<p className="text-xs text-muted-foreground">
+							3+ hour study workspace
+						</p>
+					</div>
 				</div>
-				<Button
-					variant="ghost"
-					size="icon-sm"
-					onClick={onOpenSettings}
-					aria-label="Open settings"
-					title="Settings & FFmpeg Setup"
-				>
-					<Settings className="size-4" />
-				</Button>
+				<div className="flex items-center gap-1">
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						onClick={toggleTheme}
+						aria-label={
+							theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+						}
+						title={
+							theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+						}
+					>
+						{theme === "dark" ? (
+							<Sun className="size-4" />
+						) : (
+							<Moon className="size-4" />
+						)}
+					</Button>
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						onClick={onOpenSettings}
+						aria-label="Open settings"
+						title="Settings & FFmpeg Setup"
+					>
+						<Settings className="size-4" />
+					</Button>
+				</div>
 			</div>
 
 			<div className="space-y-2 border-b border-border p-3">

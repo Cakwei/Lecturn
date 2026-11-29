@@ -640,6 +640,11 @@ async fn install_ffmpeg(app: AppHandle) -> Result<String, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  std::panic::set_hook(Box::new(|info| {
+    let crash_path = std::env::temp_dir().join("lecturn-crash.log");
+    let _ = std::fs::write(&crash_path, format!("Lecturn panic: {info}\n"));
+  }));
+
   let app = tauri::Builder::default()
     .manage(BackendProcess(Mutex::new(None)))
     .manage(ApprovedExportDirs(Mutex::new(Vec::new())))
@@ -657,13 +662,15 @@ pub fn run() {
       get_backend_status
     ])
     .setup(|app| {
-      if cfg!(debug_assertions) {
-        app.handle().plugin(
-          tauri_plugin_log::Builder::default()
-            .level(log::LevelFilter::Info)
-            .build(),
-        )?;
-      }
+      app.handle().plugin(
+        tauri_plugin_log::Builder::default()
+          .level(if cfg!(debug_assertions) {
+            log::LevelFilter::Info
+          } else {
+            log::LevelFilter::Warn
+          })
+          .build(),
+      )?;
 
       if let Ok(salt_dir) = app.path().app_local_data_dir() {
         let _ = std::fs::create_dir_all(&salt_dir);

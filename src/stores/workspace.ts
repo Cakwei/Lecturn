@@ -3,6 +3,8 @@ import type { AiProviderId } from "#/lib/ai/providers.ts";
 import { DEFAULT_MODELS } from "#/lib/ai/providers.ts";
 import { platformAdapter } from "#/lib/platform/adapter.ts";
 
+const THEME_STORAGE_KEY = "lecturn.theme_v1";
+
 export type MobileTab = "library" | "transcript" | "ai";
 
 export interface AiSettings {
@@ -19,7 +21,17 @@ export interface WorkspaceState {
 	autoScroll: boolean;
 	searchQuery: string;
 	mobileTab: MobileTab;
+	theme: "light" | "dark";
 	aiSettings: AiSettings;
+}
+
+function loadTheme(): "light" | "dark" {
+	if (typeof window === "undefined") return "light";
+	const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+	if (saved === "dark" || saved === "light") return saved;
+	return window.matchMedia?.("(prefers-color-scheme: dark)").matches
+		? "dark"
+		: "light";
 }
 
 const AI_SETTINGS_STORAGE_KEY = "lecture_transcribe.ai_settings";
@@ -78,8 +90,22 @@ export const workspaceStore = new Store<WorkspaceState>({
 	autoScroll: true,
 	searchQuery: "",
 	mobileTab: "transcript",
+	theme: loadTheme(),
 	aiSettings: loadAiSettings(),
 });
+
+export function toggleTheme(): void {
+	workspaceStore.setState((prev) => {
+		const next = prev.theme === "dark" ? "light" : "dark";
+		if (typeof document !== "undefined") {
+			document.documentElement.classList.toggle("dark", next === "dark");
+		}
+		if (typeof window !== "undefined") {
+			window.localStorage.setItem(THEME_STORAGE_KEY, next);
+		}
+		return { ...prev, theme: next };
+	});
+}
 
 export async function hydrateAiSecrets(): Promise<void> {
 	const entries = await Promise.all(
