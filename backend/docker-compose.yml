@@ -1,5 +1,5 @@
 services:
-  lecture-transcribe-api:
+  lecturn-api:
     build: .
     ports:
       - "8765:8765"

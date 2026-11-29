@@ -27,6 +27,7 @@ from app.schemas.lecture import (
     LectureResponse,
     LectureUpdate,
     TranscriptSegmentResponse,
+    TranscriptSegmentUpdate,
 )
 
 router = APIRouter(prefix="/api/lectures", tags=["lectures"])
@@ -274,3 +275,26 @@ async def get_lecture_segments(
         .order_by(TranscriptSegment.start_ms.asc(), TranscriptSegment.id.asc())
     )
     return list(result.scalars().all())
+
+
+@router.patch(
+    "/{lecture_id}/segments/{segment_id}",
+    response_model=TranscriptSegmentResponse,
+)
+async def update_lecture_segment(
+    lecture_id: str,
+    segment_id: int,
+    payload: TranscriptSegmentUpdate,
+    db: DbDep,
+) -> TranscriptSegment:
+    """Update the text of a single transcript segment."""
+    segment = await db.get(TranscriptSegment, segment_id)
+    if not segment or segment.lecture_id != lecture_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transcript segment not found",
+        )
+    segment.text = payload.text
+    await db.commit()
+    await db.refresh(segment)
+    return segment

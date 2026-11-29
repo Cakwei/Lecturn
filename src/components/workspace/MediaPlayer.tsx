@@ -1,6 +1,18 @@
+import { useQuery } from "@tanstack/react-query";
 import { useStore } from "@tanstack/react-store";
-import { Pause, Play, RotateCcw, RotateCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+	Captions,
+	CaptionsOff,
+	Maximize2,
+	Minimize2,
+	Pause,
+	Play,
+	RotateCcw,
+	RotateCw,
+	Video,
+	VideoOff,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { formatTimestamp } from "#/lib/ai/windowing.ts";
 import { lectureApi } from "#/lib/api/client.ts";
@@ -12,16 +24,42 @@ interface MediaPlayerProps {
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
+const VIDEO_EXT_RE = /\.(mp4|mkv|mov|webm|m4v|avi)$/i;
 
 export function MediaPlayer({ lecture }: MediaPlayerProps) {
-	const audioRef = useRef<HTMLAudioElement>(null);
+	const mediaRef = useRef<HTMLMediaElement>(null);
+	const videoContainerRef = useRef<HTMLDivElement>(null);
 	const seekRequest = useStore(workspaceStore, (s) => s.seekRequest);
+
+	const isVideo =
+		lecture.mime_type.startsWith("video/") ||
+		VIDEO_EXT_RE.test(lecture.original_filename);
 
 	const [isPlaying, setIsPlaying] = useState(false);
 	const [currentMs, setCurrentMs] = useState(0);
 	const [durationMs, setDurationMs] = useState(lecture.duration_ms ?? 0);
 	const [playbackRate, setPlaybackRate] = useState(1);
 	const [mediaError, setMediaError] = useState(false);
+	const [showVideo, setShowVideo] = useState(true);
+	const [showSubtitles, setShowSubtitles] = useState(true);
+	const [isFullscreen, setIsFullscreen] = useState(false);
+
+	const { data: segments = [] } = useQuery({
+		queryKey: ["segments", lecture.id],
+		queryFn: () => lectureApi.getSegments(lecture.id),
+		enabled: isVideo,
+		staleTime:
+			lecture.status === "completed" ? Number.POSITIVE_INFINITY : 30_000,
+	});
+
+	const activeSubtitle = useMemo(() => {
+		if (!isVideo || !showSubtitles || segments.length === 0) return null;
+		const seg = segments.find(
+			(s) => currentMs >= s.start_ms && currentMs <= s.end_ms,
+		);
+		if (!seg) return null;
+		return seg.speaker ? `${seg.speaker}: ${seg.text}` : seg.text;
+	}, [isVideo, showSubtitles, segments, currentMs]);
 	const retryCountRef = useRef(0);
 	const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -48,7 +86,7 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 		setIsPlaying(false);
 		setCurrentMs(0);
 
-		const el = audioRef.current;
+		const el = mediaRef.current;
 		if (el) {
 			el.pause();
 			el.currentTime = 0;
@@ -58,16 +96,16 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 
 	// Handle external seek requests (from transcript lines or summary timestamps)
 	useEffect(() => {
-		if (!seekRequest || !audioRef.current) return;
-		audioRef.current.currentTime = seekRequest.ms / 1000;
+		if (!seekRequest || !mediaRef.current) return;
+		mediaRef.current.currentTime = seekRequest.ms / 1000;
 		setCurrentMs(seekRequest.ms);
-		if (audioRef.current.paused) {
-			void audioRef.current.play().catch(() => {});
+		if (mediaRef.current.paused) {
+			void mediaRef.current.play().catch(() => {});
 		}
 	}, [seekRequest]);
 
-	const togglePlay = () => {
-		const el = audioRef.current;
+	const togglePlay = useCallback(() => {
+		const el = mediaRef.current;
 		if (!el) return;
 		if (el.error || el.readyState === 0) {
 			el.load();
@@ -77,75 +115,194 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 		} else {
 			el.pause();
 		}
-	};
+	}, []);
 
-	const skipBy = (deltaSec: number) => {
-		const el = audioRef.current;
+	const skipBy = useCallback((deltaSec: number) => {
+		const el = mediaRef.current;
 		if (!el) return;
 		const next = Math.max(0, el.currentTime + deltaSec);
 		el.currentTime = next;
 		const nextMs = Math.round(next * 1000);
 		setCurrentMs(nextMs);
 		workspaceStore.setState((prev) => ({ ...prev, currentTimeMs: nextMs }));
-	};
+	}, []);
+
+	const toggleFullscreen = useCallback(async () => {
+		if (!isVideo) return;
+		try {
+			if (document.fullscreenElement) {
+				await document.exitFullscreen();
+			} else if (videoContainerRef.current) {
+				if (!showVideo) setShowVideo(true);
+				await videoContainerRef.current.requestFullscreen();
+			}
+		} catch {
+			// Ignore fullscreen errors if unsupported by WebView
+		}
+	}, [isVideo, showVideo]);
+
+	useEffect(() => {
+		const onFullscreenChange = () => {
+			setIsFullscreen(Boolean(document.fullscreenElement));
+		};
+		document.addEventListener("fullscreenchange", onFullscreenChange);
+		return () =>
+			document.removeEventListener("fullscreenchange", onFullscreenChange);
+	}, []);
+
+	// Global playback shortcuts: Space (play/pause), J (-15s), L (+15s), F (fullscreen)
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.metaKey || e.ctrlKey || e.altKey) return;
+			if (document.querySelector("dialog[open]")) return;
+			const target = e.target as HTMLElement | null;
+			if (
+				target &&
+				(target.tagName === "INPUT" ||
+					target.tagName === "TEXTAREA" ||
+					target.tagName === "SELECT" ||
+					target.isContentEditable ||
+					(e.key === " " &&
+						(target.tagName === "BUTTON" || target.tagName === "A")))
+			) {
+				return;
+			}
+			if (e.key === " ") {
+				e.preventDefault();
+				togglePlay();
+			} else if (e.key === "j" || e.key === "J") {
+				e.preventDefault();
+				skipBy(-15);
+			} else if (e.key === "l" || e.key === "L") {
+				e.preventDefault();
+				skipBy(15);
+			} else if ((e.key === "f" || e.key === "F") && isVideo) {
+				e.preventDefault();
+				void toggleFullscreen();
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [togglePlay, skipBy, isVideo, toggleFullscreen]);
 
 	const cycleSpeed = () => {
 		const idx = SPEED_OPTIONS.indexOf(playbackRate);
 		const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
 		setPlaybackRate(next);
-		if (audioRef.current) {
-			audioRef.current.playbackRate = next;
+		if (mediaRef.current) {
+			mediaRef.current.playbackRate = next;
 		}
 	};
 
 	const maxSec = Math.max(1, Math.floor(durationMs / 1000));
 	const currentSec = Math.min(maxSec, Math.floor(currentMs / 1000));
 
+	const sharedMediaProps = {
+		src: mediaUrl,
+		preload: "metadata" as const,
+		onPlay: () => setIsPlaying(true),
+		onPause: () => setIsPlaying(false),
+		onCanPlay: () => {
+			retryCountRef.current = 0;
+			setMediaError(false);
+		},
+		onError: () => {
+			if (retryCountRef.current >= 8) {
+				setMediaError(true);
+				return;
+			}
+			retryCountRef.current += 1;
+			const delayMs = Math.min(2000, 400 * retryCountRef.current);
+			if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+			retryTimerRef.current = setTimeout(() => {
+				mediaRef.current?.load();
+			}, delayMs);
+		},
+		onLoadedMetadata: (e: React.SyntheticEvent<HTMLMediaElement>) => {
+			retryCountRef.current = 0;
+			setMediaError(false);
+			const dur = e.currentTarget.duration;
+			if (Number.isFinite(dur) && dur > 0) {
+				setDurationMs(Math.round(dur * 1000));
+			}
+		},
+		onTimeUpdate: (e: React.SyntheticEvent<HTMLMediaElement>) => {
+			const ms = Math.round(e.currentTarget.currentTime * 1000);
+			setCurrentMs(ms);
+			workspaceStore.setState((prev) => ({
+				...prev,
+				currentTimeMs: ms,
+			}));
+		},
+	};
+
 	return (
 		<div className="border-b border-border bg-card px-4 py-3">
-			<audio
-				ref={audioRef}
-				src={mediaUrl}
-				preload="metadata"
-				onPlay={() => setIsPlaying(true)}
-				onPause={() => setIsPlaying(false)}
-				onCanPlay={() => {
-					retryCountRef.current = 0;
-					setMediaError(false);
-				}}
-				onError={() => {
-					// On app reopen, local FastAPI may still be booting for 1-2s;
-					// retry loading the media stream automatically.
-					if (retryCountRef.current >= 8) {
-						setMediaError(true);
-						return;
+			{isVideo ? (
+				<div
+					ref={videoContainerRef}
+					className={
+						showVideo
+							? "group relative mb-3 flex items-center justify-center overflow-hidden rounded-md bg-black"
+							: "hidden"
 					}
-					retryCountRef.current += 1;
-					const delayMs = Math.min(2000, 400 * retryCountRef.current);
-					if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-					retryTimerRef.current = setTimeout(() => {
-						audioRef.current?.load();
-					}, delayMs);
-				}}
-				onLoadedMetadata={(e) => {
-					retryCountRef.current = 0;
-					setMediaError(false);
-					const dur = e.currentTarget.duration;
-					if (Number.isFinite(dur) && dur > 0) {
-						setDurationMs(Math.round(dur * 1000));
-					}
-				}}
-				onTimeUpdate={(e) => {
-					const ms = Math.round(e.currentTarget.currentTime * 1000);
-					setCurrentMs(ms);
-					workspaceStore.setState((prev) => ({
-						...prev,
-						currentTimeMs: ms,
-					}));
-				}}
-			>
-				<track kind="captions" />
-			</audio>
+				>
+					<video
+						ref={mediaRef as React.RefObject<HTMLVideoElement>}
+						playsInline
+						onClick={togglePlay}
+						onDoubleClick={() => void toggleFullscreen()}
+						className={
+							isFullscreen
+								? "h-full w-full cursor-pointer object-contain"
+								: "max-h-56 w-full cursor-pointer object-contain"
+						}
+						{...sharedMediaProps}
+					>
+						<track kind="captions" />
+					</video>
+
+					{activeSubtitle && (
+						<div
+							aria-live="polite"
+							className={`pointer-events-none absolute inset-x-4 flex justify-center ${
+								isFullscreen ? "bottom-12" : "bottom-3"
+							}`}
+						>
+							<span
+								className={`max-w-3xl rounded bg-black/80 px-3 py-1 text-center font-medium text-white shadow-sm ${
+									isFullscreen ? "text-lg leading-snug" : "text-xs leading-snug"
+								}`}
+							>
+								{activeSubtitle}
+							</span>
+						</div>
+					)}
+
+					<Button
+						type="button"
+						variant="secondary"
+						size="icon-xs"
+						onClick={() => void toggleFullscreen()}
+						title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+						aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+						className="absolute right-2 bottom-2 bg-black/60 text-white opacity-0 transition-opacity hover:bg-black/80 group-hover:opacity-100 focus-visible:opacity-100"
+					>
+						{isFullscreen ? (
+							<Minimize2 className="size-3.5" />
+						) : (
+							<Maximize2 className="size-3.5" />
+						)}
+					</Button>
+				</div>
+			) : (
+				<audio
+					ref={mediaRef as React.RefObject<HTMLAudioElement>}
+					{...sharedMediaProps}
+				>
+					<track kind="captions" />
+				</audio>
+			)}
 
 			<div className="flex flex-wrap items-center gap-3">
 				<div className="flex items-center gap-1">
@@ -192,8 +349,8 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 						aria-label="Seek lecture audio"
 						onChange={(e) => {
 							const sec = Number(e.target.value);
-							if (audioRef.current) {
-								audioRef.current.currentTime = sec;
+							if (mediaRef.current) {
+								mediaRef.current.currentTime = sec;
 							}
 							const ms = sec * 1000;
 							setCurrentMs(ms);
@@ -208,6 +365,52 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 						{formatTimestamp(durationMs)}
 					</span>
 				</div>
+
+				{isVideo && (
+					<>
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							onClick={() => setShowSubtitles((s) => !s)}
+							title={showSubtitles ? "Hide subtitles" : "Show subtitles"}
+							aria-label={showSubtitles ? "Hide subtitles" : "Show subtitles"}
+						>
+							{showSubtitles ? (
+								<Captions className="size-3.5 text-primary" />
+							) : (
+								<CaptionsOff className="size-3.5" />
+							)}
+						</Button>
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							onClick={() => setShowVideo((v) => !v)}
+							title={showVideo ? "Hide video preview" : "Show video preview"}
+							aria-label={
+								showVideo ? "Hide video preview" : "Show video preview"
+							}
+						>
+							{showVideo ? (
+								<VideoOff className="size-3.5" />
+							) : (
+								<Video className="size-3.5" />
+							)}
+						</Button>
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							onClick={() => void toggleFullscreen()}
+							title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+							aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+						>
+							{isFullscreen ? (
+								<Minimize2 className="size-3.5" />
+							) : (
+								<Maximize2 className="size-3.5" />
+							)}
+						</Button>
+					</>
+				)}
 
 				<Button
 					variant="outline"

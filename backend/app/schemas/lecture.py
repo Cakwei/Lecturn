@@ -54,3 +54,9 @@ class TranscriptSegmentResponse(BaseModel):
     text: str
     speaker: str | None
     confidence: float | None
+
+
+class TranscriptSegmentUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    text: str = Field(..., min_length=1)

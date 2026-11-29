@@ -17,7 +17,27 @@ import {
 } from "#/lib/ai/windowing.ts";
 import { lectureApi } from "#/lib/api/client.ts";
 import type { Lecture } from "#/lib/api/types.ts";
-import { workspaceStore } from "#/stores/workspace.ts";
+import { requestSeekMs, workspaceStore } from "#/stores/workspace.ts";
+
+function parseTimestampMs(raw: string): number | null {
+	const parts = raw.split(":").map(Number);
+	if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+	if (parts.length === 2) return (parts[0] * 60 + parts[1]) * 1000;
+	if (parts.length === 3) {
+		return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
+	}
+	return null;
+}
+
+function linkifyTimestamps(markdown: string): string {
+	return markdown.replace(
+		/\[(\d{1,2}:\d{2}(?::\d{2})?)\](?!\()/g,
+		(full, ts: string) => {
+			const ms = parseTimestampMs(ts);
+			return ms === null ? full : `[${ts}](#seek-${ms})`;
+		},
+	);
+}
 
 interface SummaryAndChatPaneProps {
 	lecture: Lecture;
@@ -42,6 +62,38 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 	const [chatInput, setChatInput] = useState("");
 	const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
 	const [isAsking, setIsAsking] = useState(false);
+
+	const markdownComponents = useMemo(
+		() => ({
+			a: ({
+				href,
+				children,
+				...props
+			}: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
+				if (href?.startsWith("#seek-")) {
+					const ms = Number(href.slice(6));
+					if (Number.isFinite(ms)) {
+						return (
+							<button
+								type="button"
+								onClick={() => requestSeekMs(ms)}
+								title="Jump to timestamp"
+								className="inline-flex cursor-pointer items-center rounded bg-primary/15 px-1.5 py-0.5 align-baseline font-mono text-[11px] font-medium text-primary hover:bg-primary/25"
+							>
+								{children}
+							</button>
+						);
+					}
+				}
+				return (
+					<a href={href} target="_blank" rel="noreferrer" {...props}>
+						{children}
+					</a>
+				);
+			},
+		}),
+		[],
+	);
 
 	const { data: segments = [] } = useQuery({
 		queryKey: ["segments", lecture.id],
@@ -274,7 +326,9 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 							</output>
 						) : streamingMarkdown ? (
 							<div className="prose prose-sm dark:prose-invert max-w-none">
-								<Streamdown>{streamingMarkdown}</Streamdown>
+								<Streamdown components={markdownComponents}>
+									{linkifyTimestamps(streamingMarkdown)}
+								</Streamdown>
 							</div>
 						) : activeSummary ? (
 							<div className="space-y-3">
@@ -296,7 +350,9 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 									</Button>
 								</div>
 								<div className="prose prose-sm dark:prose-invert max-w-none">
-									<Streamdown>{activeSummary.content_markdown}</Streamdown>
+									<Streamdown components={markdownComponents}>
+										{linkifyTimestamps(activeSummary.content_markdown)}
+									</Streamdown>
 								</div>
 							</div>
 						) : (
@@ -328,7 +384,9 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 								>
 									{turn.role === "assistant" ? (
 										<div className="prose prose-sm dark:prose-invert max-w-none">
-											<Streamdown>{turn.content || "..."}</Streamdown>
+											<Streamdown components={markdownComponents}>
+												{linkifyTimestamps(turn.content || "...")}
+											</Streamdown>
 										</div>
 									) : (
 										turn.content

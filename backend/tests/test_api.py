@@ -136,3 +136,44 @@ async def test_resumable_chunked_upload(client: AsyncClient):
     media = await client.get(f"/api/lectures/{lecture_id}/media")
     assert media.status_code == 200
     assert media.content == part1 + part2
+
+
+@pytest.mark.asyncio
+async def test_update_transcript_segment(client: AsyncClient):
+    from app.db.database import async_session_factory
+    from app.db.models import Lecture, TranscriptSegment
+
+    async with async_session_factory() as db:
+        lec = Lecture(
+            id="lec-seg-test",
+            title="Segment Edit Test",
+            original_filename="test.mp3",
+            mime_type="audio/mpeg",
+            file_size_bytes=128,
+            status="completed",
+        )
+        seg = TranscriptSegment(
+            lecture_id="lec-seg-test",
+            chunk_index=0,
+            start_ms=0,
+            end_ms=5000,
+            text="Original miss-heard text",
+        )
+        db.add_all([lec, seg])
+        await db.commit()
+        await db.refresh(seg)
+        seg_id = seg.id
+
+    res = await client.patch(
+        f"/api/lectures/lec-seg-test/segments/{seg_id}",
+        json={"text": "Corrected transcript text"},
+    )
+    assert res.status_code == 200
+    assert res.json()["text"] == "Corrected transcript text"
+
+    # Non-existent segment returns 404
+    missing = await client.patch(
+        "/api/lectures/lec-seg-test/segments/999999",
+        json={"text": "Nope"},
+    )
+    assert missing.status_code == 404

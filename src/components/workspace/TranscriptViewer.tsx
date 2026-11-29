@@ -2,15 +2,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useStore } from "@tanstack/react-store";
 import {
 	AlertTriangle,
+	Check,
 	Download,
 	Pause,
+	Pencil,
 	Play,
 	RefreshCw,
 	Search,
+	X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
+import { Textarea } from "#/components/ui/textarea.tsx";
 import { ExportDialog } from "#/components/workspace/ExportDialog.tsx";
 import { formatTimestamp } from "#/lib/ai/windowing.ts";
 import { lectureApi } from "#/lib/api/client.ts";
@@ -37,8 +41,32 @@ export function TranscriptViewer({
 	const [exportOpen, setExportOpen] = useState(false);
 	const [ffmpegMissing, setFfmpegMissing] = useState(false);
 	const [checkingFfmpeg, setCheckingFfmpeg] = useState(false);
-	const activeRef = useRef<HTMLButtonElement>(null);
+	const [editingSegId, setEditingSegId] = useState<number | null>(null);
+	const [editingText, setEditingText] = useState("");
+	const activeRef = useRef<HTMLDivElement>(null);
 	const loadMoreRef = useRef<HTMLDivElement>(null);
+	const searchInputRef = useRef<HTMLInputElement>(null);
+
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+			if (document.querySelector("dialog[open]")) return;
+			const target = e.target as HTMLElement | null;
+			if (
+				target &&
+				(target.tagName === "INPUT" ||
+					target.tagName === "TEXTAREA" ||
+					target.tagName === "SELECT" ||
+					target.isContentEditable)
+			) {
+				return;
+			}
+			e.preventDefault();
+			searchInputRef.current?.focus();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, []);
 
 	const { data: segments = [], isLoading: segmentsLoading } = useQuery({
 		queryKey: ["segments", lecture.id],
@@ -153,6 +181,31 @@ export function TranscriptViewer({
 			});
 		},
 	});
+
+	const editSegmentMutation = useMutation({
+		mutationFn: (vars: { segmentId: number; text: string }) =>
+			lectureApi.updateSegment(lecture.id, vars.segmentId, vars.text),
+		onSuccess: (updated) => {
+			queryClient.setQueryData<TranscriptSegment[]>(
+				["segments", lecture.id],
+				(prev) => prev?.map((s) => (s.id === updated.id ? updated : s)),
+			);
+			setEditingSegId(null);
+			setEditingText("");
+		},
+	});
+
+	const startEditingSegment = (seg: TranscriptSegment) => {
+		setEditingSegId(seg.id);
+		setEditingText(seg.text);
+	};
+
+	const saveEditingSegment = () => {
+		if (editingSegId === null) return;
+		const trimmed = editingText.trim();
+		if (!trimmed) return;
+		editSegmentMutation.mutate({ segmentId: editingSegId, text: trimmed });
+	};
 
 	const handleStartTranscription = async () => {
 		setFfmpegMissing(false);
@@ -306,8 +359,9 @@ export function TranscriptViewer({
 					<div className="relative w-48 sm:w-56">
 						<Search className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-foreground" />
 						<Input
+							ref={searchInputRef}
 							type="search"
-							placeholder="Search transcript..."
+							placeholder="Search transcript ( / )..."
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
 							className="h-8 pl-8 text-xs"
@@ -377,33 +431,101 @@ export function TranscriptViewer({
 						)}
 						{visibleSegments.map((seg: TranscriptSegment, idx: number) => {
 							const isActive = seg.id === activeSegmentId;
+							const isEditing = editingSegId === seg.id;
 							// Defer layout/paint only for off-screen segments (index >= 25)
 							const deferredClass =
 								idx >= 25 ? "transcript-segment-deferred" : "";
 							return (
-								<button
+								<div
 									key={seg.id}
 									ref={isActive ? activeRef : undefined}
-									type="button"
-									onClick={() => requestSeekMs(seg.start_ms)}
-									className={`flex w-full items-start gap-3 rounded-md px-2.5 py-1.5 text-left transition-colors ${deferredClass} ${
+									className={`group flex w-full items-start gap-3 rounded-md px-2.5 py-1.5 text-left transition-colors ${deferredClass} ${
 										isActive
 											? "bg-primary/10 ring-1 ring-primary/30"
 											: "hover:bg-muted/60"
 									}`}
 								>
-									<span className="mt-0.5 shrink-0 font-mono text-xs text-primary">
+									<button
+										type="button"
+										onClick={() => requestSeekMs(seg.start_ms)}
+										className="mt-0.5 shrink-0 cursor-pointer font-mono text-xs text-primary hover:underline"
+										title="Jump to timestamp"
+									>
 										{formatTimestamp(seg.start_ms)}
-									</span>
-									<span className="text-sm leading-relaxed text-foreground">
-										{seg.speaker ? (
-											<strong className="mr-1.5 font-semibold">
-												{seg.speaker}:
-											</strong>
-										) : null}
-										{seg.text}
-									</span>
-								</button>
+									</button>
+
+									{isEditing ? (
+										<div className="flex min-w-0 flex-1 flex-col gap-1.5">
+											<Textarea
+												value={editingText}
+												onChange={(e) => setEditingText(e.target.value)}
+												onKeyDown={(e) => {
+													if (e.key === "Enter" && !e.shiftKey) {
+														e.preventDefault();
+														saveEditingSegment();
+													} else if (e.key === "Escape") {
+														setEditingSegId(null);
+														setEditingText("");
+													}
+												}}
+												rows={2}
+												autoFocus
+												className="min-h-14 text-sm"
+											/>
+											<div className="flex items-center gap-1.5">
+												<Button
+													size="xs"
+													onClick={saveEditingSegment}
+													disabled={
+														editSegmentMutation.isPending || !editingText.trim()
+													}
+												>
+													<Check className="size-3" />
+													Save
+												</Button>
+												<Button
+													size="xs"
+													variant="ghost"
+													onClick={() => {
+														setEditingSegId(null);
+														setEditingText("");
+													}}
+												>
+													<X className="size-3" />
+													Cancel
+												</Button>
+											</div>
+										</div>
+									) : (
+										<>
+											<button
+												type="button"
+												onClick={() => requestSeekMs(seg.start_ms)}
+												onDoubleClick={() => startEditingSegment(seg)}
+												title="Click to seek • Double-click to edit"
+												className="min-w-0 flex-1 text-left text-sm leading-relaxed text-foreground"
+											>
+												{seg.speaker ? (
+													<strong className="mr-1.5 font-semibold">
+														{seg.speaker}:
+													</strong>
+												) : null}
+												{seg.text}
+											</button>
+											<Button
+												type="button"
+												variant="ghost"
+												size="icon-xs"
+												aria-label="Edit segment"
+												title="Edit segment"
+												onClick={() => startEditingSegment(seg)}
+												className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+											>
+												<Pencil className="size-3 text-muted-foreground" />
+											</Button>
+										</>
+									)}
+								</div>
 							);
 						})}
 						{visibleCount < filteredSegments.length && (

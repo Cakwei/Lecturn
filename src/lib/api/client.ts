@@ -70,6 +70,21 @@ export class LectureApiClient {
 		);
 	}
 
+	updateSegment(
+		lectureId: string,
+		segmentId: number,
+		text: string,
+	): Promise<TranscriptSegment> {
+		return this.request(
+			`/api/lectures/${encodeURIComponent(lectureId)}/segments/${segmentId}`,
+			{
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ text }),
+			},
+		);
+	}
+
 	deleteLecture(lectureId: string): Promise<void> {
 		return this.request(`/api/lectures/${encodeURIComponent(lectureId)}`, {
 			method: "DELETE",
