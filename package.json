@@ -11,7 +11,7 @@
     "dev:all": "concurrently -n backend,frontend -c blue,green --kill-others \"npm run dev:backend\" \"npx tauri dev\"",
     "generate-routes": "vite build",
     "build": "vite build",
-    "build:tauri": "npm run build && node -e \"require('node:child_process').execSync((process.platform==='win32'?'python':'python3')+' backend/bootstrap.py',{stdio:'inherit'})\"",
+    "build:tauri": "npm run build && node -e \"const cp=require('node:child_process');const py=process.platform==='win32'?'python':'python3';cp.execSync(py+' backend/bootstrap.py',{stdio:'inherit'});const venvPy=process.platform==='win32'?'backend/.venv/Scripts/python':'backend/.venv/bin/python';cp.execSync(venvPy+' backend/stage_minify.py',{stdio:'inherit'})\"",
     "preview": "vite preview",
     "format": "biome format",
     "lint": "biome lint",
