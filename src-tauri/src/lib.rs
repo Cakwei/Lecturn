@@ -23,6 +23,107 @@ fn set_backend_status(app: &AppHandle, stage: &str, message: impl Into<String>) 
   }
 }
 
+#[derive(serde::Serialize)]
+struct DiagnosticsLogs {
+  backend_log: String,
+  app_log: String,
+}
+
+fn read_log_tail(path: &std::path::Path, max_bytes: usize) -> String {
+  let Ok(bytes) = std::fs::read(path) else {
+    return String::new();
+  };
+  let start = bytes.len().saturating_sub(max_bytes);
+  String::from_utf8_lossy(&bytes[start..]).to_string()
+}
+
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+  app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn get_diagnostics_logs(app: AppHandle) -> Result<DiagnosticsLogs, String> {
+  let backend_log = app
+    .path()
+    .app_data_dir()
+    .map(|d| read_log_tail(&d.join("backend.log"), 16 * 1024))
+    .unwrap_or_default();
+
+  let mut app_log = String::new();
+  if let Ok(log_dir) = app.path().app_log_dir() {
+    for name in ["Lecturn.log", "app.log"] {
+      let candidate = log_dir.join(name);
+      if candidate.is_file() {
+        app_log = read_log_tail(&candidate, 16 * 1024);
+        break;
+      }
+    }
+    if app_log.is_empty() {
+      if let Ok(entries) = std::fs::read_dir(&log_dir) {
+        for entry in entries.flatten() {
+          if entry.path().extension().and_then(|e| e.to_str()) == Some("log") {
+            app_log = read_log_tail(&entry.path(), 16 * 1024);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  Ok(DiagnosticsLogs {
+    backend_log,
+    app_log,
+  })
+}
+
+#[tauri::command]
+fn pick_media_file() -> Result<Option<String>, String> {
+  #[cfg(target_os = "macos")]
+  {
+    let out = Command::new("osascript")
+      .args([
+        "-e",
+        "POSIX path of (choose file of type {\"public.audio\", \"public.movie\"} with prompt \"Select Lecture Audio or Video\")",
+      ])
+      .output()
+      .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+      return Ok(None);
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    return Ok(if path.is_empty() { None } else { Some(path) });
+  }
+
+  #[cfg(target_os = "windows")]
+  {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Media Files|*.mp3;*.wav;*.m4a;*.flac;*.ogg;*.mp4;*.mkv;*.mov;*.webm;*.avi|All Files|*.*'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-Command", script]);
+    hide_windows_console(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+      return Ok(None);
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    return Ok(if path.is_empty() { None } else { Some(path) });
+  }
+
+  #[cfg(target_os = "linux")]
+  {
+    let out = Command::new("zenity")
+      .args(["--file-selection", "--title=Select Lecture Audio or Video"])
+      .output();
+    if let Ok(res) = out {
+      if res.status.success() {
+        let path = String::from_utf8_lossy(&res.stdout).trim().to_string();
+        return Ok(if path.is_empty() { None } else { Some(path) });
+      }
+    }
+    Ok(None)
+  }
+}
+
 #[tauri::command]
 fn get_secret(key: String) -> Result<Option<String>, String> {
   let entry = keyring::Entry::new("lecturn", key.trim()).map_err(|e| e.to_string())?;
@@ -283,6 +384,48 @@ fn get_backend_status(state: tauri::State<'_, BackendStatusState>) -> BackendSta
       stage: "error".to_string(),
       message: "Backend state unavailable".to_string(),
     })
+}
+
+#[tauri::command]
+fn ensure_app_storage(app: AppHandle) -> bool {
+  let Ok(app_data_dir) = app.path().app_data_dir() else {
+    return false;
+  };
+  let dir_missing = !app_data_dir.is_dir();
+  let is_dev_backend = find_backend_dir(&app)
+    .map(|b| venv_python_path(&b.join(".venv")).is_file())
+    .unwrap_or(false);
+  let venv_missing =
+    !is_dev_backend && !venv_python_path(&app_data_dir.join("backend-venv")).is_file();
+
+  if !dir_missing && !venv_missing {
+    return false;
+  }
+
+  let _ = std::fs::create_dir_all(&app_data_dir);
+
+  if venv_missing {
+    set_backend_status(&app, "installing", "Recreating Python environment...");
+    let state = app.state::<BackendProcess>();
+    if let Ok(mut guard) = state.0.lock() {
+      if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+      }
+    }
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+      if let Some(child) = spawn_local_backend(&app_handle) {
+        let state = app_handle.state::<BackendProcess>();
+        if let Ok(mut guard) = state.0.lock() {
+          *guard = Some(child);
+        }
+      }
+    });
+    return true;
+  }
+
+  false
 }
 
 #[tauri::command]
@@ -634,7 +777,11 @@ pub fn run() {
       save_export_file,
       check_ffmpeg_installed,
       install_ffmpeg,
-      get_backend_status
+      get_backend_status,
+      ensure_app_storage,
+      get_app_version,
+      get_diagnostics_logs,
+      pick_media_file
     ])
     .setup(|app| {
       app.handle().plugin(

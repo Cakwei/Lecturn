@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Lecturn",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "com.cakwei.lecturn.desktop",
   "build": {
     "frontendDist": "../.output/public",
@@ -23,14 +23,14 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' http://127.0.0.1:* http://localhost:* blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:;"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http://127.0.0.1:* http://localhost:* data: blob:; media-src 'self' http://127.0.0.1:* http://localhost:* blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:;"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "resources": {
-      "../backend/app/": "backend/app/",
+      "../backend/.dist_app/": "backend/app/",
       "../backend/requirements.txt": "backend/requirements.txt",
       "../backend/requirements-stt.txt": "backend/requirements-stt.txt",
       "../backend/bootstrap.py": "backend/bootstrap.py"
