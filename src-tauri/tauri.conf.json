@@ -30,7 +30,7 @@
     "active": true,
     "targets": "all",
     "resources": {
-      "../backend/.dist_app/": "backend/app/",
+      "../backend/app/": "backend/app/",
       "../backend/requirements.txt": "backend/requirements.txt",
       "../backend/requirements-stt.txt": "backend/requirements-stt.txt",
       "../backend/bootstrap.py": "backend/bootstrap.py"
