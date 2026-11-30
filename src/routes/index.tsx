@@ -249,6 +249,7 @@ function LectureWorkspace() {
 		isLoading,
 		isSuccess: lecturesSuccess,
 		isError: lecturesError,
+		isFetchedAfterMount: lecturesFetchedLive,
 		refetch: refetchLectures,
 	} = useQuery({
 		queryKey: ["lectures"],
@@ -265,12 +266,12 @@ function LectureWorkspace() {
 	});
 
 	useEffect(() => {
-		if (lecturesSuccess) {
+		if (lecturesSuccess && lecturesFetchedLive) {
 			setBackendReady(true);
 		} else if (lecturesError) {
 			setBackendReady(false);
 		}
-	}, [lecturesSuccess, lecturesError]);
+	}, [lecturesSuccess, lecturesFetchedLive, lecturesError]);
 
 	const { data: backendStatus, refetch: refetchBackendStatus } = useQuery({
 		queryKey: ["tauri-backend-status"],
