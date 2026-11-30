@@ -83,6 +83,11 @@ def install_ocr_models_sync(
         subprocess.run(
             [sys.executable, "-m", "pip", "install", "rapidocr>=3.0.0"],
             check=True,
+            creationflags=(
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                if sys.platform == "win32"
+                else 0
+            ),
         )
 
     models_dir = settings.ocr_models_dir

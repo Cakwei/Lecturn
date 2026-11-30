@@ -1,5 +1,7 @@
 import asyncio
 import re
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -127,6 +129,11 @@ async def _run_ffmpeg(args: list[str], timeout_sec: float = 1800.0) -> tuple[int
         *args,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        creationflags=(
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if sys.platform == "win32"
+            else 0
+        ),
     )
     try:
         _stdout, stderr = await asyncio.wait_for(

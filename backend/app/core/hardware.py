@@ -3,6 +3,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 
 from app.media.installer import find_ffmpeg_binary
@@ -51,6 +52,11 @@ def _detect_cuda() -> bool:
                 capture_output=True,
                 timeout=3,
                 check=False,
+                creationflags=(
+                    getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    if sys.platform == "win32"
+                    else 0
+                ),
             )
             return res.returncode == 0 and bool(res.stdout.strip())
         except Exception:

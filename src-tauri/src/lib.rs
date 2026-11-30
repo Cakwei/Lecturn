@@ -225,11 +225,13 @@ fn ensure_packaged_venv(
 
   // Recreate stale venvs created with Python < 3.10 (e.g. macOS CLT Python 3.9)
   if py_path.is_file() {
-    let is_py310_plus = Command::new(&py_path)
-      .args([
-        "-c",
-        "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)",
-      ])
+    let mut ver_cmd = Command::new(&py_path);
+    ver_cmd.args([
+      "-c",
+      "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)",
+    ]);
+    hide_windows_console(&mut ver_cmd);
+    let is_py310_plus = ver_cmd
       .output()
       .map(|o| o.status.success())
       .unwrap_or(false);
@@ -244,8 +246,10 @@ fn ensure_packaged_venv(
       "Python 3.10+ not found. Please install Python 3.10+ (e.g. via Homebrew or python.org)."
         .to_string()
     })?;
-    let out = Command::new(&sys_py)
-      .args(["-m", "venv", &venv_dir.to_string_lossy()])
+    let mut venv_cmd = Command::new(&sys_py);
+    venv_cmd.args(["-m", "venv", &venv_dir.to_string_lossy()]);
+    hide_windows_console(&mut venv_cmd);
+    let out = venv_cmd
       .output()
       .map_err(|e| format!("Failed to run {}: {e}", sys_py.display()))?;
     if !out.status.success() {
@@ -255,8 +259,10 @@ fn ensure_packaged_venv(
     }
   }
 
-  let has_uvicorn = Command::new(&py_path)
-    .args(["-c", "import uvicorn, fastapi"])
+  let mut uvicorn_cmd = Command::new(&py_path);
+  uvicorn_cmd.args(["-c", "import uvicorn, fastapi"]);
+  hide_windows_console(&mut uvicorn_cmd);
+  let has_uvicorn = uvicorn_cmd
     .output()
     .map(|o| o.status.success())
     .unwrap_or(false);
@@ -267,15 +273,18 @@ fn ensure_packaged_venv(
       "installing",
       "Installing backend & Whisper dependencies (first launch may take a few minutes)...",
     );
-    let has_pip = Command::new(&py_path)
-      .args(["-m", "pip", "--version"])
+    let mut pip_ver_cmd = Command::new(&py_path);
+    pip_ver_cmd.args(["-m", "pip", "--version"]);
+    hide_windows_console(&mut pip_ver_cmd);
+    let has_pip = pip_ver_cmd
       .output()
       .map(|o| o.status.success())
       .unwrap_or(false);
     if !has_pip {
-      let _ = Command::new(&py_path)
-        .args(["-m", "ensurepip", "--upgrade"])
-        .output();
+      let mut ensurepip_cmd = Command::new(&py_path);
+      ensurepip_cmd.args(["-m", "ensurepip", "--upgrade"]);
+      hide_windows_console(&mut ensurepip_cmd);
+      let _ = ensurepip_cmd.output();
     }
     let req = backend_dir.join("requirements.txt");
     let req_stt = backend_dir.join("requirements-stt.txt");
@@ -290,8 +299,10 @@ fn ensure_packaged_venv(
       pip_args.push("-r".to_string());
       pip_args.push(req_stt.to_string_lossy().to_string());
     }
-    let out = Command::new(&py_path)
-      .args(&pip_args)
+    let mut pip_cmd = Command::new(&py_path);
+    pip_cmd.args(&pip_args);
+    hide_windows_console(&mut pip_cmd);
+    let out = pip_cmd
       .output()
       .map_err(|e| format!("Failed to run pip: {e}"))?;
     if !out.status.success() {
@@ -387,7 +398,15 @@ fn get_backend_status(state: tauri::State<'_, BackendStatusState>) -> BackendSta
 }
 
 #[tauri::command]
-fn ensure_app_storage(app: AppHandle) -> bool {
+fn ensure_app_storage(
+  app: AppHandle,
+  status_state: tauri::State<'_, BackendStatusState>,
+) -> bool {
+  if let Ok(guard) = status_state.0.lock() {
+    if guard.stage == "installing" || guard.stage == "starting" {
+      return false;
+    }
+  }
   let Ok(app_data_dir) = app.path().app_data_dir() else {
     return false;
   };
@@ -473,10 +492,10 @@ fn pick_export_directory(
   #[cfg(target_os = "windows")]
   {
     let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }";
-    let out = Command::new("powershell")
-      .args(["-NoProfile", "-Command", script])
-      .output()
-      .map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-Command", script]);
+    hide_windows_console(&mut cmd);
+    let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
       return Ok(None);
     }

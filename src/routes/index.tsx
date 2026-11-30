@@ -101,6 +101,7 @@ function LectureWorkspace() {
 	const [videoMaxHeight, setVideoMaxHeight] = useState(loadVideoHeight);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const resizeCleanupRef = useRef<(() => void) | null>(null);
+	const storageCheckInFlightRef = useRef(false);
 
 	useEffect(() => {
 		return () => {
@@ -306,6 +307,8 @@ function LectureWorkspace() {
 
 	useEffect(() => {
 		const checkStorageOnFocus = async () => {
+			if (!backendReady || storageCheckInFlightRef.current) return;
+			storageCheckInFlightRef.current = true;
 			const splashTimer = window.setTimeout(
 				() => setRecreatingStorage(true),
 				400,
@@ -329,11 +332,12 @@ function LectureWorkspace() {
 			} finally {
 				window.clearTimeout(splashTimer);
 				setRecreatingStorage(false);
+				storageCheckInFlightRef.current = false;
 			}
 		};
 		window.addEventListener("focus", checkStorageOnFocus);
 		return () => window.removeEventListener("focus", checkStorageOnFocus);
-	}, [queryClient, refetchLectures]);
+	}, [backendReady, queryClient, refetchLectures]);
 
 	const activeLecture = lectures.find((l) => l.id === activeLectureId) ?? null;
 
