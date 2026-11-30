@@ -352,9 +352,15 @@ function LectureWorkspace() {
 		workspaceStore.setState((prev) => ({ ...prev, mobileTab: tab }));
 	};
 
+	const backendInstallingOrStarting =
+		platformAdapter.kind === "tauri-desktop" &&
+		(backendStatus?.stage === "installing" ||
+			backendStatus?.stage === "starting");
+
 	if (
 		(!backendReady && !bypassLoadingScreen && showStartupSplash) ||
-		recreatingStorage
+		recreatingStorage ||
+		(backendInstallingOrStarting && !bypassLoadingScreen)
 	) {
 		const isErr = !recreatingStorage && backendStatus?.stage === "error";
 		const statusMessage = recreatingStorage
