@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
 import {
@@ -36,6 +36,23 @@ const MAX_SIDEBAR_WIDTH = 480;
 const MIN_AI_WIDTH = 280;
 const MAX_AI_WIDTH = 720;
 const MIN_CENTER_WIDTH = 320;
+const DEFAULT_VIDEO_HEIGHT = 224;
+const MIN_VIDEO_HEIGHT = 0;
+const MAX_VIDEO_HEIGHT = 480;
+const VIDEO_HEIGHT_STORAGE_KEY = "lecture_transcribe.video_height";
+
+function loadVideoHeight(): number {
+	if (typeof window === "undefined") return DEFAULT_VIDEO_HEIGHT;
+	try {
+		const raw = window.localStorage.getItem(VIDEO_HEIGHT_STORAGE_KEY);
+		if (raw === null) return DEFAULT_VIDEO_HEIGHT;
+		const n = Number(raw);
+		if (Number.isNaN(n)) return DEFAULT_VIDEO_HEIGHT;
+		return Math.min(MAX_VIDEO_HEIGHT, Math.max(MIN_VIDEO_HEIGHT, n));
+	} catch {
+		return DEFAULT_VIDEO_HEIGHT;
+	}
+}
 
 function loadPaneWidths(): { sidebar: number; ai: number } {
 	if (typeof window === "undefined") {
@@ -66,6 +83,7 @@ function loadPaneWidths(): { sidebar: number; ai: number } {
 export const Route = createFileRoute("/")({ component: LectureWorkspace });
 
 function LectureWorkspace() {
+	const queryClient = useQueryClient();
 	const activeLectureId = useStore(workspaceStore, (s) => s.activeLectureId);
 	const mobileTab = useStore(workspaceStore, (s) => s.mobileTab);
 	const theme = useStore(workspaceStore, (s) => s.theme);
@@ -77,7 +95,10 @@ function LectureWorkspace() {
 	const [baseUrlReady, setBaseUrlReady] = useState(false);
 	const [backendReady, setBackendReady] = useState(false);
 	const [bypassLoadingScreen, setBypassLoadingScreen] = useState(false);
+	const [showStartupSplash, setShowStartupSplash] = useState(false);
+	const [recreatingStorage, setRecreatingStorage] = useState(false);
 	const [paneWidths, setPaneWidths] = useState(loadPaneWidths);
+	const [videoMaxHeight, setVideoMaxHeight] = useState(loadVideoHeight);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const resizeCleanupRef = useRef<(() => void) | null>(null);
 
@@ -107,6 +128,53 @@ function LectureWorkspace() {
 			}
 			return next;
 		});
+	};
+
+	const updateVideoHeight = (updater: (prev: number) => number) => {
+		setVideoMaxHeight((prev) => {
+			const next = Math.min(
+				MAX_VIDEO_HEIGHT,
+				Math.max(MIN_VIDEO_HEIGHT, updater(prev)),
+			);
+			if (typeof window !== "undefined") {
+				try {
+					window.localStorage.setItem(VIDEO_HEIGHT_STORAGE_KEY, String(next));
+				} catch {
+					// Ignore storage errors
+				}
+			}
+			return next;
+		});
+	};
+
+	const startVideoResize = (e: React.PointerEvent<HTMLHRElement>) => {
+		e.preventDefault();
+		const startY = e.clientY;
+		const startHeight = videoMaxHeight;
+		resizeCleanupRef.current?.();
+
+		const onMove = (ev: PointerEvent) => {
+			const dy = ev.clientY - startY;
+			updateVideoHeight(() => startHeight + dy);
+		};
+
+		const onUp = () => {
+			cleanup();
+			resizeCleanupRef.current = null;
+		};
+
+		const cleanup = () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			document.body.style.cursor = "";
+			document.body.style.userSelect = "";
+		};
+
+		document.body.style.cursor = "row-resize";
+		document.body.style.userSelect = "none";
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+		resizeCleanupRef.current = cleanup;
 	};
 
 	const startResize = (
@@ -198,8 +266,10 @@ function LectureWorkspace() {
 	useEffect(() => {
 		if (lecturesSuccess) {
 			setBackendReady(true);
+		} else if (lecturesError) {
+			setBackendReady(false);
 		}
-	}, [lecturesSuccess]);
+	}, [lecturesSuccess, lecturesError]);
 
 	const { data: backendStatus, refetch: refetchBackendStatus } = useQuery({
 		queryKey: ["tauri-backend-status"],
@@ -217,10 +287,53 @@ function LectureWorkspace() {
 
 	// Auto-select first lecture if none active
 	useEffect(() => {
-		if (!activeLectureId && lectures.length > 0) {
+		if (!lecturesSuccess) return;
+		if (activeLectureId && !lectures.some((l) => l.id === activeLectureId)) {
+			setActiveLecture(null);
+		} else if (!activeLectureId && lectures.length > 0) {
 			setActiveLecture(lectures[0].id);
 		}
-	}, [activeLectureId, lectures]);
+	}, [lecturesSuccess, activeLectureId, lectures]);
+
+	useEffect(() => {
+		if (backendReady || bypassLoadingScreen) {
+			setShowStartupSplash(false);
+			return;
+		}
+		const timer = window.setTimeout(() => setShowStartupSplash(true), 400);
+		return () => window.clearTimeout(timer);
+	}, [backendReady, bypassLoadingScreen]);
+
+	useEffect(() => {
+		const checkStorageOnFocus = async () => {
+			const splashTimer = window.setTimeout(
+				() => setRecreatingStorage(true),
+				400,
+			);
+			try {
+				const venvRestarting = await platformAdapter.ensureAppStorage();
+				if (venvRestarting) {
+					setActiveLecture(null);
+					queryClient.clear();
+					setBackendReady(false);
+					return;
+				}
+				const res = await lectureApi.ensureStorage();
+				if (res.recreated) {
+					setActiveLecture(null);
+					queryClient.clear();
+					await refetchLectures();
+				}
+			} catch {
+				// Ignore transient backend connection errors on focus
+			} finally {
+				window.clearTimeout(splashTimer);
+				setRecreatingStorage(false);
+			}
+		};
+		window.addEventListener("focus", checkStorageOnFocus);
+		return () => window.removeEventListener("focus", checkStorageOnFocus);
+	}, [queryClient, refetchLectures]);
 
 	const activeLecture = lectures.find((l) => l.id === activeLectureId) ?? null;
 
@@ -235,38 +348,49 @@ function LectureWorkspace() {
 		workspaceStore.setState((prev) => ({ ...prev, mobileTab: tab }));
 	};
 
-	if (!backendReady && !bypassLoadingScreen) {
-		const isErr = backendStatus?.stage === "error";
-		const statusMessage =
-			backendStatus?.message ||
-			(baseUrlReady
-				? "Connecting to Lecturn backend..."
-				: "Loading workspace configuration...");
-		const stageLabel = isErr
-			? "Connection Issue"
-			: backendStatus?.stage === "installing"
-				? "First-Time Setup"
-				: "Starting Up";
+	if (
+		(!backendReady && !bypassLoadingScreen && showStartupSplash) ||
+		recreatingStorage
+	) {
+		const isErr = !recreatingStorage && backendStatus?.stage === "error";
+		const statusMessage = recreatingStorage
+			? "Recreating local workspace directory and database..."
+			: backendStatus?.message ||
+				(baseUrlReady
+					? "Connecting to Lecturn backend..."
+					: "Loading workspace configuration...");
+		const stageLabel = recreatingStorage
+			? "Rebuilding Workspace"
+			: isErr
+				? "Connection Issue"
+				: backendStatus?.stage === "installing"
+					? "Initializing"
+					: "Starting Up";
 
 		return (
 			<div className="relative flex h-dvh flex-col items-center justify-center overflow-hidden bg-background p-6 text-foreground">
 				{/* Subtle ambient glow */}
 				<div
 					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,hsl(var(--primary)/0.14),transparent_60%)]"
+					className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,hsl(var(--primary)/0.16),transparent_65%)]"
 				/>
 
-				<div className="relative w-full max-w-md space-y-6 rounded-2xl border border-border/70 bg-card/85 p-8 shadow-2xl backdrop-blur-md">
+				<div className="relative w-full max-w-md space-y-6 rounded-2xl border border-border/60 bg-card/90 p-8 shadow-2xl ring-1 ring-border/40 backdrop-blur-xl">
 					<div className="flex items-center justify-between">
-						<div className="flex items-center gap-2.5">
+						<div className="flex items-center gap-3">
 							<img
 								src="/lecturn-logo.png"
 								alt="Lecturn"
-								className="size-8 rounded-lg shadow-sm"
+								className="size-9 rounded-xl shadow-sm ring-1 ring-border/50"
 							/>
-							<span className="text-base font-semibold tracking-tight">
-								Lecturn
-							</span>
+							<div>
+								<span className="block text-base font-semibold tracking-tight">
+									Lecturn
+								</span>
+								<span className="block text-[11px] text-muted-foreground">
+									3+ hour lecture workspace
+								</span>
+							</div>
 						</div>
 						<div className="flex items-center gap-1.5">
 							<span
@@ -369,6 +493,15 @@ function LectureWorkspace() {
 						<p className="text-xs leading-relaxed text-muted-foreground">
 							{statusMessage}
 						</p>
+						{!isErr && (
+							<div
+								role="progressbar"
+								aria-label={statusMessage}
+								className="mx-auto mt-2 h-1 w-48 overflow-hidden rounded-full bg-secondary"
+							>
+								<div className="animate-indeterminate-bar h-full w-1/3 rounded-full bg-primary" />
+							</div>
+						)}
 					</div>
 
 					<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -521,7 +654,29 @@ function LectureWorkspace() {
 									{activeLecture.course ? ` • ${activeLecture.course}` : ""}
 								</p>
 							</div>
-							<MediaPlayer lecture={activeLecture} />
+							<MediaPlayer
+								lecture={activeLecture}
+								videoMaxHeight={videoMaxHeight}
+							/>
+							<hr
+								aria-orientation="horizontal"
+								aria-label="Resize video player height"
+								aria-valuemin={MIN_VIDEO_HEIGHT}
+								aria-valuemax={MAX_VIDEO_HEIGHT}
+								aria-valuenow={videoMaxHeight}
+								tabIndex={0}
+								onPointerDown={startVideoResize}
+								onKeyDown={(e) => {
+									if (e.key === "ArrowUp") {
+										e.preventDefault();
+										updateVideoHeight((h) => h - 16);
+									} else if (e.key === "ArrowDown") {
+										e.preventDefault();
+										updateVideoHeight((h) => h + 16);
+									}
+								}}
+								className="m-0 h-1.5 w-full shrink-0 cursor-row-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none"
+							/>
 							<TranscriptViewer
 								key={activeLecture.id}
 								lecture={activeLecture}

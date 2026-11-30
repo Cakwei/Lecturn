@@ -340,7 +340,7 @@ export function TranscriptViewer({
 		effectiveStatus === "chunking" || effectiveStatus === "transcribing";
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col">
+		<div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
 			{/* Transcription & Search Toolbar */}
 			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
 				<div className="flex items-center gap-2">
@@ -536,7 +536,7 @@ export function TranscriptViewer({
 			)}
 
 			{isVideo && slides.length > 0 && (
-				<div className="border-b border-border bg-muted/20 px-4 py-2">
+				<div className="border-b border-border bg-muted/20 px-4 py-2 overflow-y-scroll">
 					<div className="mb-1.5 flex items-center justify-between text-xs">
 						<span className="font-medium text-muted-foreground">
 							Captured Slides ({slides.length})

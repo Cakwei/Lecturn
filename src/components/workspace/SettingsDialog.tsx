@@ -1,6 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useStore } from "@tanstack/react-store";
-import { CheckCircle2, Download, X } from "lucide-react";
+import {
+	CheckCircle2,
+	Download,
+	HardDrive,
+	RefreshCw,
+	Server,
+	Sparkles,
+	Terminal,
+	Trash2,
+	X,
+} from "lucide-react";
 import type * as React from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
@@ -20,6 +30,19 @@ interface SettingsDialogProps {
 	onClose: () => void;
 }
 
+type SettingsTab = "ai" | "backend" | "storage" | "system";
+
+const SETTINGS_TABS: Array<{
+	id: SettingsTab;
+	label: string;
+	icon: React.ComponentType<{ className?: string }>;
+}> = [
+	{ id: "ai", label: "AI & Models", icon: Sparkles },
+	{ id: "backend", label: "Backend & Media", icon: Server },
+	{ id: "storage", label: "Storage", icon: HardDrive },
+	{ id: "system", label: "System", icon: Terminal },
+];
+
 export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	const queryClient = useQueryClient();
 	const dialogRef = useRef<HTMLDialogElement>(null);
@@ -27,6 +50,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	const serverInputId = useId();
 	const modelInputId = useId();
 	const keyInputId = useId();
+
+	const [activeTab, setActiveTab] = useState<SettingsTab>("ai");
 
 	const storedAi = useStore(workspaceStore, (s) => s.aiSettings);
 	const [serverUrl, setServerUrl] = useState(lectureApi.getBaseUrl());
@@ -41,6 +66,11 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	const [ocrProgress, setOcrProgress] = useState<OcrInstallProgress | null>(
 		null,
 	);
+	const [showLogs, setShowLogs] = useState(false);
+	const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+	const [updateUrl, setUpdateUrl] = useState<string | null>(null);
+	const [checkingUpdate, setCheckingUpdate] = useState(false);
+	const [cleanupMessage, setCleanupMessage] = useState<string | null>(null);
 	const [testStatus, setTestStatus] = useState<{
 		ok: boolean;
 		message: string;
@@ -169,6 +199,71 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 		},
 	});
 
+	const { data: storageUsage, refetch: refetchStorage } = useQuery({
+		queryKey: ["storage-usage", serverUrl],
+		queryFn: () => lectureApi.getStorageUsage(),
+		enabled: open && !capsError,
+		retry: false,
+	});
+
+	const cleanupChunksMutation = useMutation({
+		mutationFn: () => lectureApi.cleanupCompletedChunks(),
+		onSuccess: (res) => {
+			const mb = (res.freed_bytes / (1024 * 1024)).toFixed(1);
+			setCleanupMessage(
+				`Cleaned ${res.cleaned_lectures} lecture(s), freed ${mb} MB.`,
+			);
+			void refetchStorage();
+		},
+	});
+
+	const { data: appVersion } = useQuery({
+		queryKey: ["app-version"],
+		queryFn: () => platformAdapter.getAppVersion(),
+		enabled: open && platformAdapter.kind === "tauri-desktop",
+	});
+
+	const { data: diagnosticsLogs, refetch: refetchLogs } = useQuery({
+		queryKey: ["diagnostics-logs"],
+		queryFn: () => platformAdapter.getDiagnosticsLogs(),
+		enabled: open && showLogs && platformAdapter.kind === "tauri-desktop",
+	});
+
+	const handleCheckUpdates = async () => {
+		setCheckingUpdate(true);
+		setUpdateStatus(null);
+		setUpdateUrl(null);
+		try {
+			const res = await fetch(
+				"https://api.github.com/repos/Cakwei/Lecturn/releases/latest",
+			);
+			if (!res.ok) {
+				setUpdateStatus(`Could not check releases (HTTP ${res.status})`);
+				return;
+			}
+			const data = (await res.json()) as {
+				tag_name?: string;
+				html_url?: string;
+			};
+			const latest = (data.tag_name ?? "").replace(/^v/, "");
+			const current = (appVersion ?? "").replace(/^v/, "");
+			if (!latest) {
+				setUpdateStatus("No published releases found yet.");
+			} else if (current && latest === current) {
+				setUpdateStatus(`You are on the latest version (v${current}).`);
+			} else {
+				setUpdateStatus(`Update available: v${latest}`);
+				setUpdateUrl(
+					data.html_url ?? "https://github.com/Cakwei/Lecturn/releases",
+				);
+			}
+		} catch {
+			setUpdateStatus("Unable to reach GitHub Releases.");
+		} finally {
+			setCheckingUpdate(false);
+		}
+	};
+
 	const testKeyMutation = useMutation({
 		mutationFn: () =>
 			lectureApi.testAiKey({
@@ -257,13 +352,19 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 				}
 				onClose();
 			}}
-			className="m-auto w-full max-w-lg rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl"
+			className="m-auto w-full max-w-2xl overflow-hidden rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl"
 		>
-			<form onSubmit={handleSave} className="space-y-5 p-6">
-				<div className="flex items-center justify-between">
-					<h1 id={titleId} className="text-lg font-semibold">
-						Settings & Backend Setup
-					</h1>
+			<form onSubmit={handleSave} className="flex flex-col">
+				<div className="flex items-center justify-between border-b border-border px-5 py-4">
+					<div>
+						<h1 id={titleId} className="text-base font-semibold tracking-tight">
+							Settings
+						</h1>
+						<p className="text-xs text-muted-foreground">
+							Configure AI providers, local media tools, storage, and
+							diagnostics.
+						</p>
+					</div>
 					<Button
 						type="button"
 						variant="ghost"
@@ -275,199 +376,367 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 					</Button>
 				</div>
 
-				{/* FastAPI Backend Connection */}
-				<div className="space-y-2">
-					<Label htmlFor={serverInputId}>FastAPI Backend URL</Label>
-					<Input
-						id={serverInputId}
-						value={serverUrl}
-						onChange={(e) => setServerUrl(e.target.value)}
-						placeholder="http://127.0.0.1:8765"
-						autoFocus
-					/>
-					{capsLoading ? (
-						<div className="h-9 animate-pulse rounded-md bg-muted/60" />
-					) : (
-						<div className="space-y-2">
-							{capsError ? (
-								<p className="text-xs text-destructive">
-									Cannot reach backend at {serverUrl}. Start FastAPI or check
-									URL.
-								</p>
-							) : null}
-							{(capabilities || platformAdapter.kind === "tauri-desktop") && (
-								<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<span>
-											{capabilities
-												? `${capabilities.os_name} (${capabilities.arch}) • Device: `
-												: "Local Desktop Runtime • "}
-											{capabilities ? (
-												<strong>{capabilities.recommended_device}</strong>
-											) : (
-												"FFmpeg Check"
-											)}
-										</span>
-										{ffmpegReady ? (
-											<span
-												className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400"
-												title={
-													capabilities?.ffmpeg_path ??
-													localFfmpegPath ??
-													undefined
-												}
-											>
-												<CheckCircle2 className="size-3.5" />
-												FFmpeg Ready
+				<div className="flex flex-col sm:flex-row">
+					<nav
+						aria-label="Settings sections"
+						className="flex gap-1 overflow-x-auto border-b border-border bg-muted/30 p-2 sm:w-44 sm:shrink-0 sm:flex-col sm:border-r sm:border-b-0"
+					>
+						{SETTINGS_TABS.map((tab) => {
+							const Icon = tab.icon;
+							const isActive = activeTab === tab.id;
+							return (
+								<button
+									key={tab.id}
+									type="button"
+									onClick={() => setActiveTab(tab.id)}
+									className={`flex items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-left text-xs font-medium transition-colors ${
+										isActive
+											? "bg-background text-foreground shadow-xs"
+											: "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+									}`}
+								>
+									<Icon className="size-3.5 shrink-0" />
+									{tab.label}
+								</button>
+							);
+						})}
+					</nav>
+
+					<div className="max-h-[60vh] flex-1 space-y-5 overflow-y-auto p-5">
+						{/* FastAPI Backend Connection */}
+						{activeTab === "backend" && (
+							<div className="space-y-2">
+								<Label htmlFor={serverInputId}>FastAPI Backend URL</Label>
+								<Input
+									id={serverInputId}
+									value={serverUrl}
+									onChange={(e) => setServerUrl(e.target.value)}
+									placeholder="http://127.0.0.1:8765"
+									autoFocus
+								/>
+								{capsLoading ? (
+									<div className="h-9 animate-pulse rounded-md bg-muted/60" />
+								) : (
+									<div className="space-y-2">
+										{capsError ? (
+											<p className="text-xs text-destructive">
+												Cannot reach backend at {serverUrl}. Start FastAPI or
+												check URL.
+											</p>
+										) : null}
+										{(capabilities ||
+											platformAdapter.kind === "tauri-desktop") && (
+											<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+												<div className="flex flex-wrap items-center justify-between gap-2">
+													<span>
+														{capabilities
+															? `${capabilities.os_name} (${capabilities.arch}) • Device: `
+															: "Local Desktop Runtime • "}
+														{capabilities ? (
+															<strong>{capabilities.recommended_device}</strong>
+														) : (
+															"FFmpeg Check"
+														)}
+													</span>
+													{ffmpegReady ? (
+														<span
+															className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400"
+															title={
+																capabilities?.ffmpeg_path ??
+																localFfmpegPath ??
+																undefined
+															}
+														>
+															<CheckCircle2 className="size-3.5" />
+															FFmpeg Ready
+														</span>
+													) : (
+														<Button
+															type="button"
+															size="xs"
+															variant="outline"
+															disabled={installFfmpegMutation.isPending}
+															onClick={() => installFfmpegMutation.mutate()}
+														>
+															<Download className="size-3" />
+															{installFfmpegMutation.isPending
+																? "Installing FFmpeg..."
+																: "Install FFmpeg"}
+														</Button>
+													)}
+												</div>
+
+												{installFfmpegMutation.isPending && (
+													<div className="space-y-1">
+														<div className="flex items-center justify-between text-[11px] text-muted-foreground">
+															<span>
+																{ffmpegProgress?.stage === "unpacking"
+																	? "Unpacking FFmpeg..."
+																	: ffmpegProgress?.stage === "downloading"
+																		? `Downloading FFmpeg${
+																				ffmpegProgress.percent !== null
+																					? ` (${ffmpegProgress.percent}%)`
+																					: "..."
+																			}`
+																		: "Preparing FFmpeg download..."}
+															</span>
+															{ffmpegProgress &&
+															ffmpegProgress.total_bytes > 0 ? (
+																<span>
+																	{(
+																		ffmpegProgress.downloaded_bytes /
+																		(1024 * 1024)
+																	).toFixed(1)}{" "}
+																	/{" "}
+																	{(
+																		ffmpegProgress.total_bytes /
+																		(1024 * 1024)
+																	).toFixed(1)}{" "}
+																	MB
+																</span>
+															) : null}
+														</div>
+														<div
+															role="progressbar"
+															aria-label="FFmpeg installation progress"
+															aria-valuemin={0}
+															aria-valuemax={100}
+															aria-valuenow={
+																ffmpegProgress?.percent ?? undefined
+															}
+															className="h-1.5 w-full overflow-hidden rounded-full bg-background/80"
+														>
+															{ffmpegProgress?.percent !== null &&
+															ffmpegProgress?.percent !== undefined ? (
+																<div
+																	className="h-full bg-primary transition-[width] duration-150"
+																	style={{
+																		width: `${ffmpegProgress.percent}%`,
+																	}}
+																/>
+															) : (
+																<div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />
+															)}
+														</div>
+													</div>
+												)}
+											</div>
+										)}
+									</div>
+								)}
+								{installFfmpegMutation.isError ? (
+									<p className="text-xs text-destructive">
+										{installFfmpegMutation.error instanceof Error
+											? installFfmpegMutation.error.message
+											: "Failed to install FFmpeg"}
+									</p>
+								) : null}
+
+								{ocrStatus && (
+									<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span>
+												PaddleOCR Models •{" "}
+												<span className="text-muted-foreground">
+													{ocrStatus.engine}
+												</span>
 											</span>
-										) : (
+											{ocrStatus.available ? (
+												<span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+													<CheckCircle2 className="size-3.5" />
+													PaddleOCR Ready
+												</span>
+											) : (
+												<Button
+													type="button"
+													size="xs"
+													variant="outline"
+													disabled={installOcrMutation.isPending}
+													onClick={() => installOcrMutation.mutate()}
+												>
+													<Download className="size-3" />
+													{installOcrMutation.isPending
+														? "Installing PaddleOCR..."
+														: "Install PaddleOCR"}
+												</Button>
+											)}
+										</div>
+
+										{installOcrMutation.isPending && (
+											<div className="space-y-1">
+												<div className="flex items-center justify-between text-[11px] text-muted-foreground">
+													<span className="truncate">
+														{ocrProgress?.file
+															? `Downloading ${ocrProgress.file}...`
+															: "Preparing PaddleOCR models..."}
+													</span>
+													{ocrProgress?.percent !== undefined ? (
+														<span>{ocrProgress.percent}%</span>
+													) : null}
+												</div>
+												<div
+													role="progressbar"
+													aria-label="PaddleOCR installation progress"
+													aria-valuemin={0}
+													aria-valuemax={100}
+													aria-valuenow={ocrProgress?.percent ?? 0}
+													className="h-1.5 w-full overflow-hidden rounded-full bg-background/80"
+												>
+													<div
+														className="h-full bg-primary transition-[width] duration-150"
+														style={{ width: `${ocrProgress?.percent ?? 0}%` }}
+													/>
+												</div>
+											</div>
+										)}
+									</div>
+								)}
+								{installOcrMutation.isError ? (
+									<p className="text-xs text-destructive">
+										{installOcrMutation.error instanceof Error
+											? installOcrMutation.error.message
+											: "Failed to install PaddleOCR models"}
+									</p>
+								) : null}
+							</div>
+						)}
+
+						{activeTab === "storage" && (
+							<div className="space-y-3">
+								{storageUsage ? (
+									<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span className="inline-flex items-center gap-1.5 font-medium">
+												<HardDrive className="size-3.5 text-muted-foreground" />
+												Storage:{" "}
+												{(storageUsage.total_bytes / (1024 * 1024)).toFixed(1)}{" "}
+												MB
+											</span>
 											<Button
 												type="button"
 												size="xs"
 												variant="outline"
-												disabled={installFfmpegMutation.isPending}
-												onClick={() => installFfmpegMutation.mutate()}
+												disabled={
+													cleanupChunksMutation.isPending ||
+													storageUsage.chunks_bytes === 0
+												}
+												onClick={() => cleanupChunksMutation.mutate()}
 											>
-												<Download className="size-3" />
-												{installFfmpegMutation.isPending
-													? "Installing FFmpeg..."
-													: "Install FFmpeg"}
+												<Trash2 className="size-3" />
+												{cleanupChunksMutation.isPending
+													? "Cleaning..."
+													: `Clean Chunks (${(
+															storageUsage.chunks_bytes / (1024 * 1024)
+														).toFixed(1)} MB)`}
 											</Button>
+										</div>
+										<p className="text-[11px] text-muted-foreground">
+											Media:{" "}
+											{(storageUsage.media_bytes / (1024 * 1024)).toFixed(1)} MB
+											• Slides:{" "}
+											{(storageUsage.slides_bytes / (1024 * 1024)).toFixed(1)}{" "}
+											MB • OCR Models:{" "}
+											{(storageUsage.models_bytes / (1024 * 1024)).toFixed(1)}{" "}
+											MB
+										</p>
+										{cleanupMessage && (
+											<p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+												{cleanupMessage}
+											</p>
 										)}
 									</div>
-
-									{installFfmpegMutation.isPending && (
-										<div className="space-y-1">
-											<div className="flex items-center justify-between text-[11px] text-muted-foreground">
-												<span>
-													{ffmpegProgress?.stage === "unpacking"
-														? "Unpacking FFmpeg..."
-														: ffmpegProgress?.stage === "downloading"
-															? `Downloading FFmpeg${
-																	ffmpegProgress.percent !== null
-																		? ` (${ffmpegProgress.percent}%)`
-																		: "..."
-																}`
-															: "Preparing FFmpeg download..."}
-												</span>
-												{ffmpegProgress && ffmpegProgress.total_bytes > 0 ? (
-													<span>
-														{(
-															ffmpegProgress.downloaded_bytes /
-															(1024 * 1024)
-														).toFixed(1)}{" "}
-														/{" "}
-														{(
-															ffmpegProgress.total_bytes /
-															(1024 * 1024)
-														).toFixed(1)}{" "}
-														MB
-													</span>
-												) : null}
-											</div>
-											<div
-												role="progressbar"
-												aria-label="FFmpeg installation progress"
-												aria-valuemin={0}
-												aria-valuemax={100}
-												aria-valuenow={ffmpegProgress?.percent ?? undefined}
-												className="h-1.5 w-full overflow-hidden rounded-full bg-background/80"
-											>
-												{ffmpegProgress?.percent !== null &&
-												ffmpegProgress?.percent !== undefined ? (
-													<div
-														className="h-full bg-primary transition-[width] duration-150"
-														style={{ width: `${ffmpegProgress.percent}%` }}
-													/>
-												) : (
-													<div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />
-												)}
-											</div>
-										</div>
-									)}
-								</div>
-							)}
-						</div>
-					)}
-					{installFfmpegMutation.isError ? (
-						<p className="text-xs text-destructive">
-							{installFfmpegMutation.error instanceof Error
-								? installFfmpegMutation.error.message
-								: "Failed to install FFmpeg"}
-						</p>
-					) : null}
-
-					{ocrStatus && (
-						<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
-							<div className="flex flex-wrap items-center justify-between gap-2">
-								<span>
-									PaddleOCR Models •{" "}
-									<span className="text-muted-foreground">
-										{ocrStatus.engine}
-									</span>
-								</span>
-								{ocrStatus.available ? (
-									<span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-										<CheckCircle2 className="size-3.5" />
-										PaddleOCR Ready
-									</span>
 								) : (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										disabled={installOcrMutation.isPending}
-										onClick={() => installOcrMutation.mutate()}
-									>
-										<Download className="size-3" />
-										{installOcrMutation.isPending
-											? "Installing PaddleOCR..."
-											: "Install PaddleOCR"}
-									</Button>
+									<p className="text-xs text-muted-foreground">
+										Connect to the FastAPI backend to inspect disk usage.
+									</p>
 								)}
 							</div>
+						)}
 
-							{installOcrMutation.isPending && (
-								<div className="space-y-1">
-									<div className="flex items-center justify-between text-[11px] text-muted-foreground">
-										<span className="truncate">
-											{ocrProgress?.file
-												? `Downloading ${ocrProgress.file}...`
-												: "Preparing PaddleOCR models..."}
-										</span>
-										{ocrProgress?.percent !== undefined ? (
-											<span>{ocrProgress.percent}%</span>
-										) : null}
+						{activeTab === "system" && (
+							<div className="space-y-3">
+								{platformAdapter.kind === "tauri-desktop" ? (
+									<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span>
+												Lecturn{" "}
+												{appVersion ? (
+													<span className="font-mono text-muted-foreground">
+														v{appVersion}
+													</span>
+												) : null}
+											</span>
+											<div className="flex items-center gap-1.5">
+												<Button
+													type="button"
+													size="xs"
+													variant="outline"
+													disabled={checkingUpdate}
+													onClick={() => void handleCheckUpdates()}
+												>
+													<RefreshCw className="size-3" />
+													{checkingUpdate ? "Checking..." : "Check Updates"}
+												</Button>
+												<Button
+													type="button"
+													size="xs"
+													variant="ghost"
+													onClick={() => setShowLogs((v) => !v)}
+												>
+													<Terminal className="size-3" />
+													{showLogs ? "Hide Logs" : "View Logs"}
+												</Button>
+											</div>
+										</div>
+										{updateStatus && (
+											<p className="text-[11px] text-muted-foreground">
+												{updateStatus}{" "}
+												{updateUrl ? (
+													<a
+														href={updateUrl}
+														target="_blank"
+														rel="noopener noreferrer"
+														className="font-medium text-primary underline"
+													>
+														Open Release
+													</a>
+												) : null}
+											</p>
+										)}
+										{showLogs && (
+											<div className="space-y-1.5 pt-1">
+												<div className="flex items-center justify-between text-[11px] text-muted-foreground">
+													<span>backend.log & app.log</span>
+													<Button
+														type="button"
+														size="xs"
+														variant="ghost"
+														onClick={() => void refetchLogs()}
+													>
+														Refresh
+													</Button>
+												</div>
+												<pre className="max-h-36 overflow-auto rounded bg-background p-2 font-mono text-[10px] leading-relaxed text-foreground">
+													{diagnosticsLogs?.backend_log ||
+														diagnosticsLogs?.app_log ||
+														"No log entries recorded yet."}
+												</pre>
+											</div>
+										)}
 									</div>
-									<div
-										role="progressbar"
-										aria-label="PaddleOCR installation progress"
-										aria-valuemin={0}
-										aria-valuemax={100}
-										aria-valuenow={ocrProgress?.percent ?? 0}
-										className="h-1.5 w-full overflow-hidden rounded-full bg-background/80"
-									>
-										<div
-											className="h-full bg-primary transition-[width] duration-150"
-											style={{ width: `${ocrProgress?.percent ?? 0}%` }}
-										/>
-									</div>
-								</div>
-							)}
-						</div>
-					)}
-					{installOcrMutation.isError ? (
-						<p className="text-xs text-destructive">
-							{installOcrMutation.error instanceof Error
-								? installOcrMutation.error.message
-								: "Failed to install PaddleOCR models"}
-						</p>
-					) : null}
-				</div>
+								) : (
+									<p className="text-xs text-muted-foreground">
+										App version & diagnostics logs are available in the Tauri
+										desktop app.
+									</p>
+								)}
+							</div>
+						)}
 
-				{/* AI Summarization Provider (BYOK) */}
-				<div className="space-y-3 border-t border-border pt-4">
-					{/*
+						{/* AI Summarization Provider (BYOK) */}
+						{activeTab === "ai" && (
+							<div className="space-y-3">
+								{/*
 					<div className="flex items-center justify-between text-xs text-muted-foreground">
 						<span className="inline-flex items-center gap-1">
 							<ShieldCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -478,101 +747,106 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 					</div>
 					*/}
 
-					<div className="grid grid-cols-2 gap-3">
-						<div className="space-y-1.5">
-							<Label>AI Provider</Label>
-							<select
-								value={provider}
-								onChange={(e) => {
-									const next = e.target.value as AiProviderId;
-									setProvider(next);
-									setModel(DEFAULT_MODELS[next]);
-									setTestStatus(null);
-								}}
-								className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm"
-							>
-								<option value="gemini">Google Gemini</option>
-								<option value="anthropic">Anthropic Claude</option>
-								<option value="openai">OpenAI</option>
-								<option value="ollama">Ollama (Local)</option>
-							</select>
-						</div>
+								<div className="grid grid-cols-2 gap-3">
+									<div className="space-y-1.5">
+										<Label>AI Provider</Label>
+										<select
+											value={provider}
+											onChange={(e) => {
+												const next = e.target.value as AiProviderId;
+												setProvider(next);
+												setModel(DEFAULT_MODELS[next]);
+												setTestStatus(null);
+											}}
+											className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm"
+										>
+											<option value="gemini">Google Gemini</option>
+											<option value="anthropic">Anthropic Claude</option>
+											<option value="openai">OpenAI</option>
+											<option value="ollama">Ollama (Local)</option>
+										</select>
+									</div>
 
-						<div className="space-y-1.5">
-							<Label htmlFor={modelInputId}>Model</Label>
-							<Input
-								id={modelInputId}
-								value={model}
-								onChange={(e) => setModel(e.target.value)}
-							/>
-						</div>
+									<div className="space-y-1.5">
+										<Label htmlFor={modelInputId}>Model</Label>
+										<Input
+											id={modelInputId}
+											value={model}
+											onChange={(e) => setModel(e.target.value)}
+										/>
+									</div>
+								</div>
+
+								{provider === "ollama" ? (
+									<div className="space-y-1.5">
+										<Label htmlFor={keyInputId}>Ollama Host</Label>
+										<div className="flex gap-2">
+											<Input
+												id={keyInputId}
+												value={ollamaHost}
+												onChange={(e) => setOllamaHost(e.target.value)}
+												placeholder="http://127.0.0.1:11434"
+												className="flex-1"
+											/>
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={testKeyMutation.isPending}
+												onClick={() => testKeyMutation.mutate()}
+											>
+												{testKeyMutation.isPending ? "Testing..." : "Test"}
+											</Button>
+										</div>
+									</div>
+								) : (
+									<div className="space-y-1.5">
+										<Label htmlFor={keyInputId}>API Key ({provider})</Label>
+										<div className="flex gap-2">
+											<Input
+												id={keyInputId}
+												type="password"
+												value={currentKey}
+												onChange={(e) => {
+													const val = e.target.value;
+													setApiKeys((prev) => ({ ...prev, [provider]: val }));
+													setTestStatus(null);
+												}}
+												placeholder={`Enter ${provider} API key`}
+												className="flex-1"
+											/>
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={
+													!currentKey.trim() || testKeyMutation.isPending
+												}
+												onClick={() => testKeyMutation.mutate()}
+											>
+												{testKeyMutation.isPending ? "Testing..." : "Test Key"}
+											</Button>
+										</div>
+									</div>
+								)}
+
+								{testStatus && (
+									<output
+										className={`block text-xs ${
+											testStatus.ok
+												? "text-emerald-600 dark:text-emerald-400"
+												: "text-destructive"
+										}`}
+									>
+										{testStatus.message}
+									</output>
+								)}
+							</div>
+						)}
 					</div>
-
-					{provider === "ollama" ? (
-						<div className="space-y-1.5">
-							<Label htmlFor={keyInputId}>Ollama Host</Label>
-							<div className="flex gap-2">
-								<Input
-									id={keyInputId}
-									value={ollamaHost}
-									onChange={(e) => setOllamaHost(e.target.value)}
-									placeholder="http://127.0.0.1:11434"
-									className="flex-1"
-								/>
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									disabled={testKeyMutation.isPending}
-									onClick={() => testKeyMutation.mutate()}
-								>
-									{testKeyMutation.isPending ? "Testing..." : "Test"}
-								</Button>
-							</div>
-						</div>
-					) : (
-						<div className="space-y-1.5">
-							<Label htmlFor={keyInputId}>API Key ({provider})</Label>
-							<div className="flex gap-2">
-								<Input
-									id={keyInputId}
-									type="password"
-									value={currentKey}
-									onChange={(e) => {
-										const val = e.target.value;
-										setApiKeys((prev) => ({ ...prev, [provider]: val }));
-										setTestStatus(null);
-									}}
-									placeholder={`Enter ${provider} API key`}
-									className="flex-1"
-								/>
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									disabled={!currentKey.trim() || testKeyMutation.isPending}
-									onClick={() => testKeyMutation.mutate()}
-								>
-									{testKeyMutation.isPending ? "Testing..." : "Test Key"}
-								</Button>
-							</div>
-						</div>
-					)}
-
-					{testStatus && (
-						<output
-							className={`block text-xs ${
-								testStatus.ok
-									? "text-emerald-600 dark:text-emerald-400"
-									: "text-destructive"
-							}`}
-						>
-							{testStatus.message}
-						</output>
-					)}
 				</div>
 
-				<div className="flex justify-end gap-2 pt-2">
+				<div className="flex justify-end gap-2 border-t border-border bg-muted/20 px-5 py-3">
 					<Button type="button" variant="outline" onClick={onClose}>
 						Cancel
 					</Button>

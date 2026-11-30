@@ -14,6 +14,11 @@ export interface BackendStatus {
 	message: string;
 }
 
+export interface DiagnosticsLogs {
+	backend_log: string;
+	app_log: string;
+}
+
 export interface PlatformAdapter {
 	readonly kind: "tauri-desktop" | "web-or-mobile";
 	getApiBaseUrl(): Promise<string>;
@@ -32,6 +37,10 @@ export interface PlatformAdapter {
 		onProgress?: (progress: FfmpegInstallProgress) => void,
 	): Promise<{ status: string; ffmpeg_path: string } | null>;
 	getBackendStatus(): Promise<BackendStatus | null>;
+	ensureAppStorage(): Promise<boolean>;
+	getAppVersion(): Promise<string | null>;
+	getDiagnosticsLogs(): Promise<DiagnosticsLogs | null>;
+	pickMediaFile(): Promise<string | null>;
 }
 
 const API_URL_STORAGE_KEY = "lecture_transcribe.api_base_url";
@@ -185,5 +194,41 @@ export const platformAdapter: PlatformAdapter = {
 		} catch {
 			return null;
 		}
+	},
+
+	async ensureAppStorage(): Promise<boolean> {
+		const tauri = getTauriInternals();
+		if (!tauri) return false;
+		try {
+			return await tauri.invoke<boolean>("ensure_app_storage");
+		} catch {
+			return false;
+		}
+	},
+
+	async getAppVersion(): Promise<string | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		try {
+			return await tauri.invoke<string>("get_app_version");
+		} catch {
+			return null;
+		}
+	},
+
+	async getDiagnosticsLogs(): Promise<DiagnosticsLogs | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		try {
+			return await tauri.invoke<DiagnosticsLogs>("get_diagnostics_logs");
+		} catch {
+			return null;
+		}
+	},
+
+	async pickMediaFile(): Promise<string | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		return tauri.invoke<string | null>("pick_media_file");
 	},
 };

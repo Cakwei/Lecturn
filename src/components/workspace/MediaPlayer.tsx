@@ -24,6 +24,7 @@ import { workspaceStore } from "#/stores/workspace.ts";
 
 interface MediaPlayerProps {
 	lecture: Lecture;
+	videoMaxHeight?: number;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
@@ -36,7 +37,7 @@ function loadVolumePct(): number {
 	return Number.isFinite(raw) ? Math.min(200, Math.max(0, raw)) : 100;
 }
 
-export function MediaPlayer({ lecture }: MediaPlayerProps) {
+export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 	const mediaRef = useRef<HTMLMediaElement>(null);
 	const videoContainerRef = useRef<HTMLDivElement>(null);
 	const seekRequest = useStore(workspaceStore, (s) => s.seekRequest);
@@ -333,9 +334,9 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 				</Button>
 			</div>
 
-			<div className="flex min-w-[180px] flex-1 items-center gap-2">
+			<div className="flex min-w-[200px] flex-1 items-center gap-2">
 				<span
-					className={`w-16 text-right font-mono text-xs ${
+					className={`w-14 shrink-0 text-right font-mono text-xs ${
 						isFullscreen ? "text-white/80" : "text-muted-foreground"
 					}`}
 				>
@@ -359,119 +360,120 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 							currentTimeMs: ms,
 						}));
 					}}
-					className="h-1.5 flex-1 cursor-pointer accent-primary"
+					className="h-1.5 min-w-12 flex-1 cursor-pointer accent-primary"
 				/>
 				<span
-					className={`w-16 font-mono text-xs ${
+					className={`w-14 shrink-0 font-mono text-xs ${
 						isFullscreen ? "text-white/80" : "text-muted-foreground"
 					}`}
 				>
 					{formatTimestamp(durationMs)}
 				</span>
 			</div>
-
-			{isVideo && (
-				<>
-					<Button
-						variant="ghost"
-						size="icon-xs"
-						onClick={() => setShowSubtitles((s) => !s)}
-						title={showSubtitles ? "Hide subtitles" : "Show subtitles"}
-						aria-label={showSubtitles ? "Hide subtitles" : "Show subtitles"}
-					>
-						{showSubtitles ? (
-							<Captions className="size-3.5 text-primary" />
-						) : (
-							<CaptionsOff className="size-3.5" />
-						)}
-					</Button>
-					{!isFullscreen && (
+			<div className="flex flex-wrap items-center gap-2">
+				{isVideo && (
+					<>
 						<Button
 							variant="ghost"
 							size="icon-xs"
-							onClick={() => setShowVideo((v) => !v)}
-							title={showVideo ? "Hide video preview" : "Show video preview"}
-							aria-label={
-								showVideo ? "Hide video preview" : "Show video preview"
-							}
+							onClick={() => setShowSubtitles((s) => !s)}
+							title={showSubtitles ? "Hide subtitles" : "Show subtitles"}
+							aria-label={showSubtitles ? "Hide subtitles" : "Show subtitles"}
 						>
-							{showVideo ? (
-								<VideoOff className="size-3.5" />
+							{showSubtitles ? (
+								<Captions className="size-3.5 text-primary" />
 							) : (
-								<Video className="size-3.5" />
+								<CaptionsOff className="size-3.5" />
 							)}
 						</Button>
-					)}
+						{!isFullscreen && (
+							<Button
+								variant="ghost"
+								size="icon-xs"
+								onClick={() => setShowVideo((v) => !v)}
+								title={showVideo ? "Hide video preview" : "Show video preview"}
+								aria-label={
+									showVideo ? "Hide video preview" : "Show video preview"
+								}
+							>
+								{showVideo ? (
+									<VideoOff className="size-3.5" />
+								) : (
+									<Video className="size-3.5" />
+								)}
+							</Button>
+						)}
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							onClick={() => void toggleFullscreen()}
+							title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+							aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+						>
+							{isFullscreen ? (
+								<Minimize2 className="size-3.5" />
+							) : (
+								<Maximize2 className="size-3.5" />
+							)}
+						</Button>
+					</>
+				)}
+
+				<div className="flex items-center gap-1.5">
 					<Button
 						variant="ghost"
 						size="icon-xs"
-						onClick={() => void toggleFullscreen()}
-						title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
-						aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+						onClick={() => {
+							if (volumePct > 0) {
+								prevVolumeRef.current = volumePct;
+								setVolumePct(0);
+							} else {
+								setVolumePct(prevVolumeRef.current || 100);
+							}
+						}}
+						title={volumePct === 0 ? "Unmute" : "Mute"}
+						aria-label={volumePct === 0 ? "Unmute" : "Mute"}
 					>
-						{isFullscreen ? (
-							<Minimize2 className="size-3.5" />
+						{volumePct === 0 ? (
+							<VolumeX className="size-3.5" />
+						) : volumePct <= 100 ? (
+							<Volume1 className="size-3.5" />
 						) : (
-							<Maximize2 className="size-3.5" />
+							<Volume2 className="size-3.5 text-primary" />
 						)}
 					</Button>
-				</>
-			)}
+					<input
+						type="range"
+						min={0}
+						max={200}
+						step={5}
+						value={volumePct}
+						aria-label="Volume (0% to 200%)"
+						onChange={(e) => {
+							ensureAudioGain();
+							setVolumePct(Number(e.target.value));
+						}}
+						className="h-1.5 w-16 cursor-pointer accent-primary"
+					/>
+					<span
+						className={`w-9 font-mono text-[11px] ${
+							isFullscreen ? "text-white/80" : "text-muted-foreground"
+						}`}
+					>
+						{volumePct}%
+					</span>
+				</div>
 
-			<div className="flex items-center gap-1.5">
 				<Button
-					variant="ghost"
-					size="icon-xs"
-					onClick={() => {
-						if (volumePct > 0) {
-							prevVolumeRef.current = volumePct;
-							setVolumePct(0);
-						} else {
-							setVolumePct(prevVolumeRef.current || 100);
-						}
-					}}
-					title={volumePct === 0 ? "Unmute" : "Mute"}
-					aria-label={volumePct === 0 ? "Unmute" : "Mute"}
+					variant="outline"
+					size="xs"
+					onClick={cycleSpeed}
+					title="Playback speed"
+					className={`font-mono ${isFullscreen ? "border-white/30 bg-black/50 text-white hover:bg-white/20" : ""}`}
 				>
-					{volumePct === 0 ? (
-						<VolumeX className="size-3.5" />
-					) : volumePct <= 100 ? (
-						<Volume1 className="size-3.5" />
-					) : (
-						<Volume2 className="size-3.5 text-primary" />
-					)}
+					{playbackRate}x
 				</Button>
-				<input
-					type="range"
-					min={0}
-					max={200}
-					step={5}
-					value={volumePct}
-					aria-label="Volume (0% to 200%)"
-					onChange={(e) => {
-						ensureAudioGain();
-						setVolumePct(Number(e.target.value));
-					}}
-					className="h-1.5 w-16 cursor-pointer accent-primary"
-				/>
-				<span
-					className={`w-9 font-mono text-[11px] ${
-						isFullscreen ? "text-white/80" : "text-muted-foreground"
-					}`}
-				>
-					{volumePct}%
-				</span>
 			</div>
-
-			<Button
-				variant="outline"
-				size="xs"
-				onClick={cycleSpeed}
-				title="Playback speed"
-				className={`font-mono ${isFullscreen ? "border-white/30 bg-black/50 text-white hover:bg-white/20" : ""}`}
-			>
-				{playbackRate}x
-			</Button>
 		</div>
 	);
 
@@ -491,10 +493,17 @@ export function MediaPlayer({ lecture }: MediaPlayerProps) {
 						playsInline
 						onClick={togglePlay}
 						onDoubleClick={() => void toggleFullscreen()}
+						style={
+							!isFullscreen && videoMaxHeight !== undefined
+								? { maxHeight: `${videoMaxHeight}px` }
+								: undefined
+						}
 						className={
 							isFullscreen
 								? "h-full w-full cursor-pointer object-contain"
-								: "max-h-56 w-full cursor-pointer object-contain"
+								: videoMaxHeight === 0
+									? "hidden"
+									: "max-h-56 w-full cursor-pointer object-contain"
 						}
 						{...sharedMediaProps}
 					>
