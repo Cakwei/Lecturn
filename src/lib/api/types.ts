@@ -25,6 +25,7 @@ export interface Lecture {
 	id: string;
 	title: string;
 	course: string | null;
+	tags: string[];
 	original_filename: string;
 	mime_type: string;
 	file_size_bytes: number;
@@ -91,6 +92,20 @@ export interface OcrInstallProgress {
 	total_bytes?: number;
 	percent?: number;
 	detail?: string;
+}
+
+export interface StorageUsage {
+	media_bytes: number;
+	chunks_bytes: number;
+	slides_bytes: number;
+	models_bytes: number;
+	db_bytes: number;
+	total_bytes: number;
+}
+
+export interface ChunkCleanupResult {
+	freed_bytes: number;
+	cleaned_lectures: number;
 }
 
 export interface TranscriptionProgress {

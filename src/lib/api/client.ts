@@ -1,9 +1,11 @@
 import type {
+	ChunkCleanupResult,
 	ChunkUploadStatus,
 	Lecture,
 	OcrInstallProgress,
 	OcrStatus,
 	SlideFrame,
+	StorageUsage,
 	SummaryCreatePayload,
 	SummaryRecord,
 	SystemCapabilities,
@@ -55,12 +57,39 @@ export class LectureApiClient {
 		return this.request("/api/system/capabilities");
 	}
 
+	ensureStorage(): Promise<{ recreated: boolean }> {
+		return this.request("/api/system/ensure-storage", { method: "POST" });
+	}
+
 	installFfmpeg(): Promise<{ status: string; ffmpeg_path: string }> {
 		return this.request("/api/system/ffmpeg/install", { method: "POST" });
 	}
 
 	getOcrStatus(): Promise<OcrStatus> {
 		return this.request("/api/system/ocr/status");
+	}
+
+	getStorageUsage(): Promise<StorageUsage> {
+		return this.request("/api/system/storage");
+	}
+
+	cleanupCompletedChunks(): Promise<ChunkCleanupResult> {
+		return this.request("/api/system/storage/cleanup-chunks", {
+			method: "POST",
+		});
+	}
+
+	registerLocalLecture(payload: {
+		file_path: string;
+		title: string;
+		course?: string;
+		language?: string;
+	}): Promise<Lecture> {
+		return this.request("/api/lectures/local", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(payload),
+		});
 	}
 
 	async installOcrModels(
@@ -170,6 +199,23 @@ export class LectureApiClient {
 				body: JSON.stringify({ text }),
 			},
 		);
+	}
+
+	updateLecture(
+		lectureId: string,
+		payload: {
+			title?: string;
+			course?: string | null;
+			tags?: string[];
+			language?: string | null;
+			vocabulary_prompt?: string | null;
+		},
+	): Promise<Lecture> {
+		return this.request(`/api/lectures/${encodeURIComponent(lectureId)}`, {
+			method: "PATCH",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(payload),
+		});
 	}
 
 	deleteLecture(lectureId: string): Promise<void> {
