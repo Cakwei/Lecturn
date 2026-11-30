@@ -282,10 +282,10 @@ function LectureWorkspace() {
 	});
 
 	useEffect(() => {
-		if (backendStatus?.stage === "running" && lecturesError) {
+		if (backendStatus?.stage === "running" && !backendReady) {
 			void refetchLectures();
 		}
-	}, [backendStatus?.stage, lecturesError, refetchLectures]);
+	}, [backendStatus?.stage, backendReady, refetchLectures]);
 
 	// Auto-select first lecture if none active
 	useEffect(() => {
