@@ -38,6 +38,7 @@ export interface PlatformAdapter {
 	): Promise<{ status: string; ffmpeg_path: string } | null>;
 	getBackendStatus(): Promise<BackendStatus | null>;
 	ensureAppStorage(): Promise<boolean>;
+	toggleNotchPrototype(): Promise<boolean | null>;
 	getAppVersion(): Promise<string | null>;
 	getDiagnosticsLogs(): Promise<DiagnosticsLogs | null>;
 	pickMediaFile(): Promise<string | null>;
@@ -203,6 +204,16 @@ export const platformAdapter: PlatformAdapter = {
 			return await tauri.invoke<boolean>("ensure_app_storage");
 		} catch {
 			return false;
+		}
+	},
+
+	async toggleNotchPrototype(): Promise<boolean | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		try {
+			return await tauri.invoke<boolean>("toggle_notch_prototype");
+		} catch {
+			return null;
 		}
 	},
 

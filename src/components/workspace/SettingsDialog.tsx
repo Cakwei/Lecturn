@@ -66,6 +66,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	const [ocrProgress, setOcrProgress] = useState<OcrInstallProgress | null>(
 		null,
 	);
+	const [sttModelToInstall, setSttModelToInstall] = useState("large-v3-turbo");
+	const [sttInstallMsg, setSttInstallMsg] = useState<string | null>(null);
 	const [showLogs, setShowLogs] = useState(false);
 	const [updateStatus, setUpdateStatus] = useState<string | null>(null);
 	const [updateUrl, setUpdateUrl] = useState<string | null>(null);
@@ -196,6 +198,18 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 		},
 		onSettled: () => {
 			setOcrProgress(null);
+		},
+	});
+
+	const installSttMutation = useMutation({
+		mutationFn: (m: string) => lectureApi.installSttModel(m),
+		onSuccess: (res) => {
+			setSttInstallMsg(`Model "${res.model}" cached and ready.`);
+		},
+		onError: (err) => {
+			setSttInstallMsg(
+				err instanceof Error ? err.message : "Failed to download Whisper model",
+			);
 		},
 	});
 
@@ -598,6 +612,57 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 											: "Failed to install PaddleOCR models"}
 									</p>
 								) : null}
+
+								<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<span className="font-medium">Whisper STT Model</span>
+										<div className="flex items-center gap-1.5">
+											<select
+												aria-label="Whisper model to download"
+												value={sttModelToInstall}
+												onChange={(e) => {
+													setSttModelToInstall(e.target.value);
+													setSttInstallMsg(null);
+												}}
+												className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+											>
+												<option value="large-v3-turbo">large-v3-turbo</option>
+												<option value="large-v3">large-v3</option>
+												<option value="distil-large-v3">distil-large-v3</option>
+												<option value="medium">medium</option>
+												<option value="small">small</option>
+												<option value="base">base</option>
+												<option value="tiny">tiny</option>
+											</select>
+											<Button
+												type="button"
+												size="xs"
+												variant="outline"
+												disabled={installSttMutation.isPending || capsError}
+												onClick={() => {
+													setSttInstallMsg(null);
+													installSttMutation.mutate(sttModelToInstall);
+												}}
+											>
+												<Download className="size-3" />
+												{installSttMutation.isPending
+													? "Downloading..."
+													: "Download Model"}
+											</Button>
+										</div>
+									</div>
+									{sttInstallMsg && (
+										<p
+											className={`text-[11px] ${
+												installSttMutation.isError
+													? "text-destructive"
+													: "text-emerald-600 dark:text-emerald-400"
+											}`}
+										>
+											{sttInstallMsg}
+										</p>
+									)}
+								</div>
 							</div>
 						)}
 
@@ -685,6 +750,17 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 												>
 													<Terminal className="size-3" />
 													{showLogs ? "Hide Logs" : "View Logs"}
+												</Button>
+												<Button
+													type="button"
+													size="xs"
+													variant="outline"
+													onClick={() =>
+														void platformAdapter.toggleNotchPrototype()
+													}
+												>
+													<Sparkles className="size-3" />
+													Toggle Notch Pill
 												</Button>
 											</div>
 										</div>

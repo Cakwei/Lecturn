@@ -38,6 +38,45 @@ fn read_log_tail(path: &std::path::Path, max_bytes: usize) -> String {
 }
 
 #[tauri::command]
+fn toggle_notch_prototype(app: AppHandle) -> Result<bool, String> {
+  if let Some(win) = app.get_webview_window("notch-pill") {
+    let visible = win.is_visible().unwrap_or(false);
+    if visible {
+      win.hide().map_err(|e| e.to_string())?;
+      return Ok(false);
+    }
+    win.show().map_err(|e| e.to_string())?;
+    return Ok(true);
+  }
+
+  let width = 360.0_f64;
+  let height = 148.0_f64;
+  let mut builder = tauri::WebviewWindowBuilder::new(
+    &app,
+    "notch-pill",
+    tauri::WebviewUrl::App("?window=notch".into()),
+  )
+  .title("Lecturn Notch")
+  .inner_size(width, height)
+  .decorations(false)
+  .transparent(true)
+  .always_on_top(true)
+  .resizable(false)
+  .skip_taskbar(true)
+  .shadow(false);
+
+  if let Ok(Some(monitor)) = app.primary_monitor() {
+    let scale = monitor.scale_factor();
+    let logical_w = monitor.size().width as f64 / scale;
+    let x = ((logical_w - width) / 2.0).max(0.0);
+    builder = builder.position(x, 0.0);
+  }
+
+  builder.build().map_err(|e| e.to_string())?;
+  Ok(true)
+}
+
+#[tauri::command]
 fn get_app_version(app: AppHandle) -> String {
   app.package_info().version.to_string()
 }
@@ -798,6 +837,7 @@ pub fn run() {
       install_ffmpeg,
       get_backend_status,
       ensure_app_storage,
+      toggle_notch_prototype,
       get_app_version,
       get_diagnostics_logs,
       pick_media_file

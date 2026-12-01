@@ -17,7 +17,7 @@ from app.media.chunker import (
     probe_and_detect_silences,
 )
 from app.stt.diarize import assign_speakers
-from app.stt.engine import TranscriptionEngine, resolve_engine
+from app.stt.engine import DecodingOptions, TranscriptionEngine, resolve_engine
 
 EngineFactory = Callable[[str | None, str | None], TranscriptionEngine]
 
@@ -66,10 +66,12 @@ class TranscriptionJobManager:
         lecture_id: str,
         model_name: str | None = None,
         device: str | None = None,
+        compute_type: str | None = None,
         language: str | None = None,
         vocabulary_prompt: str | None = None,
         diarize: bool = False,
         retranscribe: bool = False,
+        decoding_options: DecodingOptions | None = None,
     ) -> None:
         """Start or resume transcription for `lecture_id`."""
         self._pause_flags.discard(lecture_id)
@@ -85,6 +87,8 @@ class TranscriptionJobManager:
                 vocabulary_prompt,
                 diarize,
                 retranscribe,
+                compute_type,
+                decoding_options,
             ),
             name=f"transcribe-{lecture_id}",
         )
@@ -153,6 +157,8 @@ class TranscriptionJobManager:
         vocabulary_prompt: str | None = None,
         diarize: bool = False,
         retranscribe: bool = False,
+        compute_type: str | None = None,
+        decoding_options: DecodingOptions | None = None,
     ) -> None:
         try:
             async with db_mod.async_session_factory() as db:
@@ -187,7 +193,11 @@ class TranscriptionJobManager:
                     },
                 )
 
-                engine = self.engine_factory(model_name, device)
+                factory_params = inspect.signature(self.engine_factory).parameters
+                if "compute_type" in factory_params:
+                    engine = self.engine_factory(model_name, device, compute_type)
+                else:
+                    engine = self.engine_factory(model_name, device)
                 media_path = Path(lecture.media_path or "")
 
                 for chunk in chunks:
@@ -218,11 +228,16 @@ class TranscriptionJobManager:
                         )
 
                     # Run blocking Whisper inference in worker thread
-                    supports_prompt = (
-                        "initial_prompt"
-                        in inspect.signature(engine.transcribe_chunk).parameters
-                    )
-                    if supports_prompt:
+                    sig_params = inspect.signature(engine.transcribe_chunk).parameters
+                    if "options" in sig_params:
+                        segments = await asyncio.to_thread(
+                            engine.transcribe_chunk,
+                            wav_path,
+                            lecture.language,
+                            effective_prompt,
+                            decoding_options,
+                        )
+                    elif "initial_prompt" in sig_params:
                         segments = await asyncio.to_thread(
                             engine.transcribe_chunk,
                             wav_path,

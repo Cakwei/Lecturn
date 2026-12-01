@@ -186,6 +186,17 @@ html {
   background-color: var(--background);
 }
 
+html.notch-window,
+html.notch-window body {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+html.notch-window body::before,
+html.notch-window body::after {
+  display: none !important;
+}
+
 body {
   margin: 0;
   color: var(--sea-ink);

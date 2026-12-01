@@ -5,10 +5,13 @@ import {
 	BookOpen,
 	FileAudio,
 	Library,
+	Mic,
 	Moon,
 	RefreshCw,
 	Settings,
+	Square,
 	Sun,
+	X,
 } from "lucide-react";
 import type * as React from "react";
 import { useEffect, useRef, useState } from "react";
@@ -80,7 +83,218 @@ function loadPaneWidths(): { sidebar: number; ai: number } {
 	}
 }
 
-export const Route = createFileRoute("/")({ component: LectureWorkspace });
+export const Route = createFileRoute("/")({ component: RootPage });
+
+function NotchPillPrototype() {
+	const [recording, setRecording] = useState(false);
+
+	useEffect(() => {
+		document.documentElement.classList.add("notch-window");
+		return () => document.documentElement.classList.remove("notch-window");
+	}, []);
+	const [expanded, setExpanded] = useState(false);
+	const [elapsedSec, setElapsedSec] = useState(0);
+	const [bars, setBars] = useState<number[]>(() => Array(12).fill(0.18));
+	const [micNote, setMicNote] = useState<string>("Hover or click to expand");
+	const rafRef = useRef<number | null>(null);
+	const streamRef = useRef<MediaStream | null>(null);
+	const audioCtxRef = useRef<AudioContext | null>(null);
+
+	useEffect(() => {
+		if (!recording) {
+			setElapsedSec(0);
+			setBars(Array(12).fill(0.18));
+			if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+			for (const t of streamRef.current?.getTracks() ?? []) t.stop();
+			void audioCtxRef.current?.close();
+			streamRef.current = null;
+			audioCtxRef.current = null;
+			return;
+		}
+
+		const timer = window.setInterval(() => {
+			setElapsedSec((s) => s + 1);
+		}, 1000);
+
+		let cancelled = false;
+		const startAudio = async () => {
+			try {
+				const stream = await navigator.mediaDevices.getUserMedia({
+					audio: true,
+				});
+				if (cancelled) {
+					for (const t of stream.getTracks()) t.stop();
+					return;
+				}
+				streamRef.current = stream;
+				const ctx = new AudioContext();
+				audioCtxRef.current = ctx;
+				const src = ctx.createMediaStreamSource(stream);
+				const analyser = ctx.createAnalyser();
+				analyser.fftSize = 64;
+				src.connect(analyser);
+				const data = new Uint8Array(analyser.frequencyBinCount);
+				setMicNote("Live mic waveform active");
+
+				const tick = () => {
+					if (cancelled) return;
+					analyser.getByteFrequencyData(data);
+					const next = Array.from({ length: 12 }, (_, idx) => {
+						const v = data[idx + 1] ?? 0;
+						return Math.max(0.16, Math.min(1, v / 180));
+					});
+					setBars(next);
+					rafRef.current = requestAnimationFrame(tick);
+				};
+				tick();
+			} catch {
+				setMicNote("Simulated waveform (mic unavailable)");
+				const tickFallback = () => {
+					if (cancelled) return;
+					setBars(Array.from({ length: 12 }, () => 0.25 + Math.random() * 0.7));
+					rafRef.current = requestAnimationFrame(tickFallback);
+				};
+				tickFallback();
+			}
+		};
+		void startAudio();
+
+		return () => {
+			cancelled = true;
+			window.clearInterval(timer);
+			if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+			for (const t of streamRef.current?.getTracks() ?? []) t.stop();
+			void audioCtxRef.current?.close();
+		};
+	}, [recording]);
+
+	const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
+	const secs = String(elapsedSec % 60).padStart(2, "0");
+	const isOpen = expanded || recording;
+
+	return (
+		<div className="flex h-dvh w-full items-start justify-center bg-transparent pt-0.5 select-none">
+			<section
+				aria-label="Lecturn Dynamic Island"
+				onMouseEnter={() => setExpanded(true)}
+				onMouseLeave={() => setExpanded(false)}
+				className={`overflow-hidden border border-white/12 bg-[#050507]/95 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+					isOpen
+						? "w-[344px] rounded-[28px] px-4 py-3"
+						: "w-[220px] rounded-b-[20px] rounded-t-[8px] px-3 py-1.5"
+				}`}
+			>
+				{!isOpen ? (
+					<button
+						type="button"
+						onClick={() => setExpanded(true)}
+						className="flex w-full items-center justify-between gap-2 text-[11px]"
+					>
+						<span className="flex items-center gap-1.5 font-medium text-white/90">
+							<span className="size-2 rounded-full bg-teal-400 shadow-[0_0_8px_#2dd4bf]" />
+							Lecturn
+						</span>
+						<span className="font-mono text-[10px] text-white/55">Ready</span>
+					</button>
+				) : (
+					<div className="space-y-2.5">
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-2">
+								<img
+									src="/lecturn-logo.png"
+									alt="Lecturn"
+									className="size-5 rounded-md ring-1 ring-white/15"
+								/>
+								<div>
+									<div className="flex items-center gap-1.5 text-xs font-semibold leading-none">
+										<span>{recording ? "Listening" : "Lecturn Island"}</span>
+										{recording && (
+											<span className="size-1.5 animate-ping rounded-full bg-rose-500" />
+										)}
+									</div>
+									<p className="mt-0.5 text-[10px] text-white/55">{micNote}</p>
+								</div>
+							</div>
+							<div className="flex items-center gap-1.5">
+								<span className="rounded-full bg-white/8 px-2 py-0.5 font-mono text-[10px] text-white/80">
+									{mins}:{secs}
+								</span>
+								<button
+									type="button"
+									aria-label="Hide notch pill"
+									onClick={() => void platformAdapter.toggleNotchPrototype()}
+									className="rounded-full p-1 text-white/50 transition-colors hover:bg-white/10 hover:text-white"
+								>
+									<X className="size-3.5" />
+								</button>
+							</div>
+						</div>
+
+						<div className="flex h-7 items-center justify-center gap-1 rounded-xl bg-white/[0.04] px-3">
+							{(
+								[
+									"b0",
+									"b1",
+									"b2",
+									"b3",
+									"b4",
+									"b5",
+									"b6",
+									"b7",
+									"b8",
+									"b9",
+									"b10",
+									"b11",
+								] as const
+							).map((barId, idx) => (
+								<span
+									key={barId}
+									style={{
+										height: `${Math.round((bars[idx] ?? 0.18) * 22)}px`,
+									}}
+									className={`w-1.5 rounded-full transition-[height] duration-75 ${
+										recording
+											? "bg-gradient-to-t from-teal-500 to-cyan-300"
+											: "bg-white/25"
+									}`}
+								/>
+							))}
+						</div>
+
+						<div className="flex items-center justify-between gap-2">
+							<button
+								type="button"
+								onClick={() => setRecording((r) => !r)}
+								className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-all ${
+									recording
+										? "bg-rose-500 text-white shadow-[0_0_16px_rgba(244,63,94,0.45)] hover:bg-rose-600"
+										: "bg-white text-black hover:bg-white/90"
+								}`}
+							>
+								{recording ? (
+									<Square className="size-3 fill-current" />
+								) : (
+									<Mic className="size-3" />
+								)}
+								{recording ? "Stop Dictation" : "Start Dictation"}
+							</button>
+						</div>
+					</div>
+				)}
+			</section>
+		</div>
+	);
+}
+
+function RootPage() {
+	const isNotchWindow =
+		typeof window !== "undefined" &&
+		new URLSearchParams(window.location.search).get("window") === "notch";
+	if (isNotchWindow) {
+		return <NotchPillPrototype />;
+	}
+	return <LectureWorkspace />;
+}
 
 function LectureWorkspace() {
 	const queryClient = useQueryClient();
