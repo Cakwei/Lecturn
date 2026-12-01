@@ -62,9 +62,15 @@ export interface TranscriptSegment {
 export interface TranscribeOptions {
 	model?: string;
 	device?: "auto" | "cuda" | "mps" | "cpu";
+	compute_type?: "auto" | "int8" | "float16" | "float32";
 	language?: string;
 	vocabulary_prompt?: string;
 	diarize?: boolean;
+	vad_filter?: boolean;
+	beam_size?: number;
+	no_speech_threshold?: number;
+	condition_on_previous_text?: boolean;
+	temperature?: number;
 }
 
 export interface SlideFrame {

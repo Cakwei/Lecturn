@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useStore } from "@tanstack/react-store";
 import {
+	ArrowLeft,
 	CheckCircle2,
+	Cpu,
 	Download,
 	HardDrive,
 	RefreshCw,
@@ -9,10 +11,9 @@ import {
 	Sparkles,
 	Terminal,
 	Trash2,
-	X,
 } from "lucide-react";
 import type * as React from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
@@ -30,22 +31,74 @@ interface SettingsDialogProps {
 	onClose: () => void;
 }
 
-type SettingsTab = "ai" | "backend" | "storage" | "system";
+type SettingsTab = "ai" | "models" | "backend" | "storage" | "system";
 
 const SETTINGS_TABS: Array<{
 	id: SettingsTab;
 	label: string;
 	icon: React.ComponentType<{ className?: string }>;
 }> = [
-	{ id: "ai", label: "AI & Models", icon: Sparkles },
+	{ id: "ai", label: "AI & Providers", icon: Sparkles },
+	{ id: "models", label: "STT Models", icon: Cpu },
 	{ id: "backend", label: "Backend & Media", icon: Server },
 	{ id: "storage", label: "Storage", icon: HardDrive },
 	{ id: "system", label: "System", icon: Terminal },
 ];
 
+interface WhisperModelCatalogItem {
+	id: string;
+	name: string;
+	size: string;
+	summary: string;
+}
+
+const WHISPER_MODEL_CATALOG: WhisperModelCatalogItem[] = [
+	{
+		id: "large-v3-turbo",
+		name: "Whisper Large v3 Turbo",
+		size: "~1.6 GB",
+		summary: "Best balance of speed and multilingual lecture accuracy.",
+	},
+	{
+		id: "distil-large-v3",
+		name: "Distil-Whisper Large v3",
+		size: "~1.5 GB",
+		summary: "5–6x faster for English lectures with near-large-v3 quality.",
+	},
+	{
+		id: "large-v3",
+		name: "Whisper Large v3",
+		size: "~3.1 GB",
+		summary: "Maximum transcription accuracy for heavy accents & jargon.",
+	},
+	{
+		id: "medium",
+		name: "Whisper Medium",
+		size: "~1.5 GB",
+		summary: "Solid multilingual accuracy for mid-range hardware.",
+	},
+	{
+		id: "small",
+		name: "Whisper Small",
+		size: "~480 MB",
+		summary: "Fast CPU-friendly model for everyday recordings.",
+	},
+	{
+		id: "base",
+		name: "Whisper Base",
+		size: "~145 MB",
+		summary: "Lightweight model for older laptops or quick drafts.",
+	},
+	{
+		id: "tiny",
+		name: "Whisper Tiny",
+		size: "~75 MB",
+		summary: "Fastest footprint; basic accuracy for clear audio.",
+	},
+];
+
 export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	const queryClient = useQueryClient();
-	const dialogRef = useRef<HTMLDialogElement>(null);
 	const titleId = useId();
 	const serverInputId = useId();
 	const modelInputId = useId();
@@ -66,6 +119,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	const [ocrProgress, setOcrProgress] = useState<OcrInstallProgress | null>(
 		null,
 	);
+	const [sttModelToInstall, setSttModelToInstall] = useState("large-v3-turbo");
+	const [sttInstallMsg, setSttInstallMsg] = useState<string | null>(null);
 	const [showLogs, setShowLogs] = useState(false);
 	const [updateStatus, setUpdateStatus] = useState<string | null>(null);
 	const [updateUrl, setUpdateUrl] = useState<string | null>(null);
@@ -77,52 +132,27 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 	} | null>(null);
 
 	useEffect(() => {
-		const dialog = dialogRef.current;
-		if (!dialog) return;
-
-		if (open && !dialog.open) {
-			setTestStatus(null);
-			setProvider(storedAi.provider);
-			setModel(storedAi.model);
-			setApiKeys(storedAi.apiKeys);
-			setOllamaHost(storedAi.ollamaHost);
-			void platformAdapter.getApiBaseUrl().then((url) => {
-				setServerUrl(url);
-			});
-			dialog.showModal();
-		} else if (!open && dialog.open) {
-			dialog.close();
-		}
+		if (!open) return;
+		setTestStatus(null);
+		setProvider(storedAi.provider);
+		setModel(storedAi.model);
+		setApiKeys(storedAi.apiKeys);
+		setOllamaHost(storedAi.ollamaHost);
+		void platformAdapter.getApiBaseUrl().then((url) => {
+			setServerUrl(url);
+		});
 	}, [open, storedAi]);
 
-	// Fallback light-dismiss for browsers without native <dialog closedby="any">
 	useEffect(() => {
-		const dialog = dialogRef.current;
-		if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
-
-		let pressedOutside = false;
-		const isOutside = (e: PointerEvent) => {
-			const r = dialog.getBoundingClientRect();
-			return (
-				e.clientX < r.left ||
-				e.clientX > r.right ||
-				e.clientY < r.top ||
-				e.clientY > r.bottom
-			);
+		if (!open) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				onClose();
+			}
 		};
-		const onDown = (e: PointerEvent) => {
-			pressedOutside = isOutside(e);
-		};
-		const onUp = (e: PointerEvent) => {
-			if (pressedOutside && isOutside(e)) dialog.close();
-		};
-		dialog.addEventListener("pointerdown", onDown);
-		dialog.addEventListener("pointerup", onUp);
-		return () => {
-			dialog.removeEventListener("pointerdown", onDown);
-			dialog.removeEventListener("pointerup", onUp);
-		};
-	}, []);
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [open, onClose]);
 
 	const {
 		data: capabilities,
@@ -196,6 +226,18 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 		},
 		onSettled: () => {
 			setOcrProgress(null);
+		},
+	});
+
+	const installSttMutation = useMutation({
+		mutationFn: (m: string) => lectureApi.installSttModel(m),
+		onSuccess: (res) => {
+			setSttInstallMsg(`Model "${res.model}" cached and ready.`);
+		},
+		onError: (err) => {
+			setSttInstallMsg(
+				err instanceof Error ? err.message : "Failed to download Whisper model",
+			);
 		},
 	});
 
@@ -341,45 +383,74 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 
 	const currentKey = apiKeys[provider] ?? "";
 
-	return (
-		<dialog
-			ref={dialogRef}
-			aria-labelledby={titleId}
-			{...({ closedby: "any" } as Record<string, string>)}
-			onClose={() => {
-				if (dialogRef.current) {
-					dialogRef.current.returnValue = "";
-				}
-				onClose();
-			}}
-			className="m-auto w-full max-w-2xl overflow-hidden rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl"
-		>
-			<form onSubmit={handleSave} className="flex flex-col">
-				<div className="flex items-center justify-between border-b border-border px-5 py-4">
-					<div>
-						<h1 id={titleId} className="text-base font-semibold tracking-tight">
-							Settings
-						</h1>
-						<p className="text-xs text-muted-foreground">
-							Configure AI providers, local media tools, storage, and
-							diagnostics.
-						</p>
-					</div>
-					<Button
-						type="button"
-						variant="ghost"
-						size="icon-sm"
-						onClick={onClose}
-						aria-label="Close settings"
-					>
-						<X className="size-4" />
-					</Button>
-				</div>
+	if (!open) return null;
 
-				<div className="flex flex-col sm:flex-row">
+	const hasGpu = Boolean(
+		capabilities?.cuda_available || capabilities?.mps_available,
+	);
+	const cpuCount = capabilities?.cpu_count ?? 4;
+	const getModelBadge = (modelId: string): string | null => {
+		if (hasGpu) {
+			if (modelId === "large-v3-turbo" || modelId === "distil-large-v3") {
+				return "Highly Recommended";
+			}
+			if (modelId === "large-v3") return "Best Accuracy";
+		} else if (cpuCount >= 8) {
+			if (modelId === "distil-large-v3" || modelId === "small") {
+				return "Highly Recommended";
+			}
+		} else if (modelId === "small" || modelId === "base") {
+			return "Highly Recommended";
+		}
+		return null;
+	};
+
+	return (
+		<section
+			aria-labelledby={titleId}
+			className="fixed inset-0 z-40 flex flex-col bg-background text-foreground"
+		>
+			<form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
+				<header className="flex items-center justify-between border-b border-border bg-card/60 px-6 py-3.5">
+					<div className="flex items-center gap-3">
+						<Button
+							type="button"
+							variant="ghost"
+							size="sm"
+							onClick={onClose}
+							className="gap-1.5"
+						>
+							<ArrowLeft className="size-4" />
+							Back
+						</Button>
+						<div className="h-5 w-px bg-border" />
+						<div>
+							<h1
+								id={titleId}
+								className="text-base font-semibold tracking-tight"
+							>
+								Settings
+							</h1>
+							<p className="text-xs text-muted-foreground">
+								Configure AI providers, Whisper STT models, local tools, and
+								storage.
+							</p>
+						</div>
+					</div>
+					<div className="flex items-center gap-2">
+						<Button type="button" variant="outline" size="sm" onClick={onClose}>
+							Cancel
+						</Button>
+						<Button type="submit" size="sm">
+							Save Settings
+						</Button>
+					</div>
+				</header>
+
+				<div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col sm:flex-row">
 					<nav
 						aria-label="Settings sections"
-						className="flex gap-1 overflow-x-auto border-b border-border bg-muted/30 p-2 sm:w-44 sm:shrink-0 sm:flex-col sm:border-r sm:border-b-0"
+						className="flex gap-1 overflow-x-auto border-b border-border bg-muted/20 p-3 sm:w-52 sm:shrink-0 sm:flex-col sm:border-r sm:border-b-0"
 					>
 						{SETTINGS_TABS.map((tab) => {
 							const Icon = tab.icon;
@@ -391,8 +462,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 									onClick={() => setActiveTab(tab.id)}
 									className={`flex items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-left text-xs font-medium transition-colors ${
 										isActive
-											? "bg-background text-foreground shadow-xs"
-											: "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+											? "bg-card text-foreground shadow-xs ring-1 ring-border/60"
+											: "text-muted-foreground hover:bg-card/60 hover:text-foreground"
 									}`}
 								>
 									<Icon className="size-3.5 shrink-0" />
@@ -402,7 +473,94 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 						})}
 					</nav>
 
-					<div className="max-h-[60vh] flex-1 space-y-5 overflow-y-auto p-5">
+					<div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
+						{activeTab === "models" && (
+							<div className="space-y-4">
+								<div className="rounded-lg border border-border bg-muted/30 p-4 text-xs">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<div className="space-y-0.5">
+											<h2 className="text-sm font-semibold">
+												Hardware-Aware Model Recommendations
+											</h2>
+											<p className="text-muted-foreground">
+												{capabilities
+													? `${capabilities.os_name} (${capabilities.arch}) • ${capabilities.cpu_count} CPU cores • Recommended device: ${capabilities.recommended_device.toUpperCase()} (${capabilities.recommended_compute_type})`
+													: "Connect to the backend to inspect your hardware profile."}
+											</p>
+										</div>
+										{capabilities && (
+											<span className="rounded-full bg-primary/15 px-2.5 py-0.5 text-[11px] font-medium text-primary">
+												{capabilities.cuda_available
+													? "NVIDIA CUDA GPU"
+													: capabilities.mps_available
+														? "Apple Silicon MPS"
+														: "CPU Mode"}
+											</span>
+										)}
+									</div>
+								</div>
+
+								{sttInstallMsg && (
+									<p
+										className={`rounded-md border px-3 py-2 text-xs ${
+											installSttMutation.isError
+												? "border-destructive/40 bg-destructive/10 text-destructive"
+												: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+										}`}
+									>
+										{sttInstallMsg}
+									</p>
+								)}
+
+								<div className="grid gap-2.5">
+									{WHISPER_MODEL_CATALOG.map((item) => {
+										const badge = getModelBadge(item.id);
+										const isDownloadingThis =
+											installSttMutation.isPending &&
+											sttModelToInstall === item.id;
+										return (
+											<div
+												key={item.id}
+												className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3.5 text-xs"
+											>
+												<div className="min-w-0 flex-1 space-y-1">
+													<div className="flex flex-wrap items-center gap-2">
+														<span className="text-sm font-semibold">
+															{item.name}
+														</span>
+														<span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-secondary-foreground">
+															{item.size}
+														</span>
+														{badge && (
+															<span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+																{badge}
+															</span>
+														)}
+													</div>
+													<p className="text-muted-foreground">
+														{item.summary}
+													</p>
+												</div>
+												<Button
+													type="button"
+													size="xs"
+													variant={badge ? "default" : "outline"}
+													disabled={installSttMutation.isPending || capsError}
+													onClick={() => {
+														setSttModelToInstall(item.id);
+														setSttInstallMsg(null);
+														installSttMutation.mutate(item.id);
+													}}
+												>
+													<Download className="size-3" />
+													{isDownloadingThis ? "Downloading..." : "Download"}
+												</Button>
+											</div>
+										);
+									})}
+								</div>
+							</div>
+						)}
 						{/* FastAPI Backend Connection */}
 						{activeTab === "backend" && (
 							<div className="space-y-2">
@@ -598,6 +756,57 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 											: "Failed to install PaddleOCR models"}
 									</p>
 								) : null}
+
+								<div className="space-y-2 rounded-md bg-muted/60 px-3 py-2 text-xs">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<span className="font-medium">Whisper STT Model</span>
+										<div className="flex items-center gap-1.5">
+											<select
+												aria-label="Whisper model to download"
+												value={sttModelToInstall}
+												onChange={(e) => {
+													setSttModelToInstall(e.target.value);
+													setSttInstallMsg(null);
+												}}
+												className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+											>
+												<option value="large-v3-turbo">large-v3-turbo</option>
+												<option value="large-v3">large-v3</option>
+												<option value="distil-large-v3">distil-large-v3</option>
+												<option value="medium">medium</option>
+												<option value="small">small</option>
+												<option value="base">base</option>
+												<option value="tiny">tiny</option>
+											</select>
+											<Button
+												type="button"
+												size="xs"
+												variant="outline"
+												disabled={installSttMutation.isPending || capsError}
+												onClick={() => {
+													setSttInstallMsg(null);
+													installSttMutation.mutate(sttModelToInstall);
+												}}
+											>
+												<Download className="size-3" />
+												{installSttMutation.isPending
+													? "Downloading..."
+													: "Download Model"}
+											</Button>
+										</div>
+									</div>
+									{sttInstallMsg && (
+										<p
+											className={`text-[11px] ${
+												installSttMutation.isError
+													? "text-destructive"
+													: "text-emerald-600 dark:text-emerald-400"
+											}`}
+										>
+											{sttInstallMsg}
+										</p>
+									)}
+								</div>
 							</div>
 						)}
 
@@ -845,14 +1054,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 						)}
 					</div>
 				</div>
-
-				<div className="flex justify-end gap-2 border-t border-border bg-muted/20 px-5 py-3">
-					<Button type="button" variant="outline" onClick={onClose}>
-						Cancel
-					</Button>
-					<Button type="submit">Save Settings</Button>
-				</div>
 			</form>
-		</dialog>
+		</section>
 	);
 }

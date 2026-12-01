@@ -168,3 +168,9 @@ npx tsc --noEmit
 # Rust / Tauri check
 cd src-tauri && cargo check
 ```
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

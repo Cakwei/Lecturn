@@ -56,6 +56,18 @@ export function TranscriptViewer({
 		lecture.vocabulary_prompt ?? "",
 	);
 	const [diarize, setDiarize] = useState(false);
+	const [whisperModel, setWhisperModel] = useState("");
+	const [computeType, setComputeType] = useState<
+		"auto" | "int8" | "float16" | "float32"
+	>("auto");
+	const [vadFilter, setVadFilter] = useState(false);
+	const [conditionOnPrev, setConditionOnPrev] = useState(false);
+	const [beamSize, setBeamSize] = useState(5);
+	const [noSpeechThreshold, setNoSpeechThreshold] = useState(0.8);
+	const modelSelectId = useId();
+	const computeSelectId = useId();
+	const beamInputId = useId();
+	const noSpeechInputId = useId();
 	const [showSlides, setShowSlides] = useState(true);
 	const [editingSlideId, setEditingSlideId] = useState<string | null>(null);
 	const [editingSlideText, setEditingSlideText] = useState("");
@@ -186,8 +198,14 @@ export function TranscriptViewer({
 	const startMutation = useMutation({
 		mutationFn: () =>
 			lectureApi.startTranscription(lecture.id, {
+				model: whisperModel || undefined,
+				compute_type: computeType,
 				vocabulary_prompt: vocabularyPrompt.trim() || undefined,
 				diarize,
+				vad_filter: vadFilter,
+				beam_size: beamSize,
+				no_speech_threshold: noSpeechThreshold,
+				condition_on_previous_text: conditionOnPrev,
 			}),
 		onMutate: () => {
 			queryClient.setQueryData<Lecture[]>(["lectures"], (prev) =>
@@ -413,31 +431,171 @@ export function TranscriptViewer({
 				</div>
 
 				{showOptions && !isRunning && (
-					<div className="flex w-full flex-wrap items-center gap-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
-						<div className="flex min-w-[220px] flex-1 items-center gap-2">
-							<label
-								htmlFor={vocabInputId}
-								className="shrink-0 font-medium text-muted-foreground"
+					<div className="space-y-2.5 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs">
+						<div className="flex flex-wrap items-center gap-3">
+							<div
+								className="flex min-w-[220px] flex-1 items-center gap-2"
+								title="Comma-separated names, acronyms, or technical terms to bias Whisper's vocabulary."
 							>
-								Vocabulary:
+								<label
+									htmlFor={vocabInputId}
+									className="shrink-0 cursor-help font-medium text-muted-foreground underline decoration-dotted underline-offset-2"
+								>
+									Vocabulary:
+								</label>
+								<Input
+									id={vocabInputId}
+									value={vocabularyPrompt}
+									onChange={(e) => setVocabularyPrompt(e.target.value)}
+									placeholder="Prof. Tan, Backpropagation, CUDA..."
+									className="h-7 text-xs"
+								/>
+							</div>
+							<label
+								className="inline-flex cursor-pointer items-center gap-1.5 select-none"
+								title="Identify and label different speakers (e.g., Lecturer vs. Student Q&A) using acoustic clustering or pyannote."
+							>
+								<input
+									type="checkbox"
+									checked={diarize}
+									onChange={(e) => setDiarize(e.target.checked)}
+									className="size-3.5 accent-primary"
+								/>
+								<span className="underline decoration-dotted underline-offset-2">
+									Speaker diarization
+								</span>
 							</label>
-							<Input
-								id={vocabInputId}
-								value={vocabularyPrompt}
-								onChange={(e) => setVocabularyPrompt(e.target.value)}
-								placeholder="Prof. Tan, Backpropagation, CUDA..."
-								className="h-7 text-xs"
-							/>
 						</div>
-						<label className="inline-flex cursor-pointer items-center gap-1.5 select-none">
-							<input
-								type="checkbox"
-								checked={diarize}
-								onChange={(e) => setDiarize(e.target.checked)}
-								className="size-3.5 accent-primary"
-							/>
-							<span>Speaker diarization</span>
-						</label>
+						<div className="flex flex-wrap items-center gap-3 border-t border-border/60 pt-2">
+							<div
+								className="flex items-center gap-1.5"
+								title="Whisper model size. Larger models are more accurate; distil-large-v3 and turbo are much faster."
+							>
+								<label
+									htmlFor={modelSelectId}
+									className="cursor-help font-medium text-muted-foreground underline decoration-dotted underline-offset-2"
+								>
+									Model:
+								</label>
+								<select
+									id={modelSelectId}
+									value={whisperModel}
+									onChange={(e) => setWhisperModel(e.target.value)}
+									className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+								>
+									<option value="">Default (large-v3-turbo)</option>
+									<option value="large-v3">large-v3</option>
+									<option value="distil-large-v3">distil-large-v3</option>
+									<option value="medium">medium</option>
+									<option value="small">small</option>
+									<option value="base">base</option>
+									<option value="tiny">tiny</option>
+								</select>
+							</div>
+							<div
+								className="flex items-center gap-1.5"
+								title="Numeric precision for Faster-Whisper (int8 is fastest on CPU; float16 is best on CUDA GPU)."
+							>
+								<label
+									htmlFor={computeSelectId}
+									className="cursor-help font-medium text-muted-foreground underline decoration-dotted underline-offset-2"
+								>
+									Precision:
+								</label>
+								<select
+									id={computeSelectId}
+									value={computeType}
+									onChange={(e) =>
+										setComputeType(
+											e.target.value as "auto" | "int8" | "float16" | "float32",
+										)
+									}
+									className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+								>
+									<option value="auto">Auto</option>
+									<option value="int8">int8</option>
+									<option value="float16">float16</option>
+									<option value="float32">float32</option>
+								</select>
+							</div>
+							<div
+								className="flex items-center gap-1.5"
+								title="Beam search width (1–10). Higher values can improve accuracy on accented or noisy speech at the cost of speed."
+							>
+								<label
+									htmlFor={beamInputId}
+									className="cursor-help font-medium text-muted-foreground underline decoration-dotted underline-offset-2"
+								>
+									Beam:
+								</label>
+								<Input
+									id={beamInputId}
+									type="number"
+									min={1}
+									max={10}
+									value={beamSize}
+									onChange={(e) =>
+										setBeamSize(
+											Math.min(10, Math.max(1, Number(e.target.value) || 5)),
+										)
+									}
+									className="h-7 w-14 text-xs"
+								/>
+							</div>
+							<div
+								className="flex items-center gap-1.5"
+								title="Probability threshold (0.0–1.0) for skipping silent segments. Higher values keep more quiet speech; lower values skip more background noise."
+							>
+								<label
+									htmlFor={noSpeechInputId}
+									className="cursor-help font-medium text-muted-foreground underline decoration-dotted underline-offset-2"
+								>
+									No-speech:
+								</label>
+								<Input
+									id={noSpeechInputId}
+									type="number"
+									min={0}
+									max={1}
+									step={0.05}
+									value={noSpeechThreshold}
+									onChange={(e) =>
+										setNoSpeechThreshold(
+											Math.min(1, Math.max(0, Number(e.target.value) || 0.8)),
+										)
+									}
+									className="h-7 w-16 text-xs"
+								/>
+							</div>
+							<label
+								className="inline-flex cursor-pointer items-center gap-1.5 select-none"
+								title="Filter out non-speech silences with Silero VAD before Whisper runs to prevent hallucinations during pauses."
+							>
+								<input
+									type="checkbox"
+									checked={vadFilter}
+									onChange={(e) => setVadFilter(e.target.checked)}
+									className="size-3.5 accent-primary"
+								/>
+								<span className="underline decoration-dotted underline-offset-2">
+									VAD filter
+								</span>
+							</label>
+							<label
+								className="inline-flex cursor-pointer items-center gap-1.5 select-none"
+								title="Feed previous segment text as context to the next segment. Improves terminology consistency, but can occasionally cause repetition loops."
+							>
+								<input
+									type="checkbox"
+									checked={conditionOnPrev}
+									onChange={(e) => setConditionOnPrev(e.target.checked)}
+									className="size-3.5 accent-primary"
+								/>
+								<span className="underline decoration-dotted underline-offset-2">
+									Context carryover
+								</span>
+							</label>
+						</div>
 					</div>
 				)}
 

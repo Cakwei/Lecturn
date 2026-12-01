@@ -11,6 +11,7 @@ from app.schemas.transcription import (
     TranscribeRequest,
     TranscriptionProgressResponse,
 )
+from app.stt.engine import DecodingOptions
 from app.stt.worker import job_manager
 
 router = APIRouter(prefix="/api/lectures/{lecture_id}", tags=["transcription"])
@@ -82,10 +83,18 @@ async def start_transcription(
         lecture_id=lecture_id,
         model_name=req.model,
         device=req.device,
+        compute_type=req.compute_type,
         language=req.language,
         vocabulary_prompt=req.vocabulary_prompt,
         diarize=req.diarize,
         retranscribe=is_retranscribe,
+        decoding_options=DecodingOptions(
+            vad_filter=req.vad_filter,
+            beam_size=req.beam_size,
+            no_speech_threshold=req.no_speech_threshold,
+            condition_on_previous_text=req.condition_on_previous_text,
+            temperature=req.temperature,
+        ),
     )
     return await _get_progress(lecture_id, db)
 

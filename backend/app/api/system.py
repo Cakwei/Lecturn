@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,7 @@ import app.db.database as db_mod
 from app.db.database import get_db, init_db
 from app.db.models import Lecture
 from app.media.installer import install_ffmpeg_sync
+from app.stt.engine import download_whisper_model_sync
 from app.schemas.system import (
     ChunkCleanupResponse,
     StorageUsageResponse,
@@ -80,6 +82,23 @@ async def install_ffmpeg() -> dict[str, str]:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to install FFmpeg: {exc}",
+        ) from exc
+
+
+class SttInstallRequest(BaseModel):
+    model: str = Field(default="large-v3-turbo", min_length=1, max_length=120)
+
+
+@router.post("/stt/install")
+async def install_stt_model(payload: SttInstallRequest) -> dict[str, str]:
+    """Pre-download a Whisper STT model into the local cache."""
+    try:
+        resolved = await asyncio.to_thread(download_whisper_model_sync, payload.model)
+        return {"status": "installed", "model": resolved}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to install Whisper model: {exc}",
         ) from exc
 
 

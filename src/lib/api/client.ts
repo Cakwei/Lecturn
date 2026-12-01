@@ -65,6 +65,14 @@ export class LectureApiClient {
 		return this.request("/api/system/ffmpeg/install", { method: "POST" });
 	}
 
+	installSttModel(model: string): Promise<{ status: string; model: string }> {
+		return this.request("/api/system/stt/install", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ model }),
+		});
+	}
+
 	getOcrStatus(): Promise<OcrStatus> {
 		return this.request("/api/system/ocr/status");
 	}
