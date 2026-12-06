@@ -193,7 +193,7 @@ export function LectureSidebar({
 				vars.file,
 				{
 					title: vars.title,
-					course: vars.course ?? (courseFilter.trim() || undefined),
+					course: vars.course,
 				},
 				(done, total) => {
 					setUploadPct(Math.round((done / Math.max(1, total)) * 100));
@@ -218,7 +218,7 @@ export function LectureSidebar({
 			lectureApi.registerLocalLecture({
 				file_path: vars.filePath,
 				title: vars.title,
-				course: vars.course ?? (courseFilter.trim() || undefined),
+				course: vars.course,
 			}),
 		onSuccess: async (lecture) => {
 			setUploadError(null);
@@ -478,6 +478,7 @@ export function LectureSidebar({
 
 	return (
 		<aside
+			aria-label="Lecture library"
 			onDragEnter={handleDragEnter}
 			onDragOver={handleDragOver}
 			onDragLeave={handleDragLeave}
@@ -590,6 +591,7 @@ export function LectureSidebar({
 				<Input
 					id={courseInputId}
 					type="search"
+					aria-label="Filter lectures by title, folder, or tag"
 					placeholder="Filter by title, folder, or tag..."
 					value={courseFilter}
 					onChange={(e) => setCourseFilter(e.target.value)}
@@ -604,6 +606,7 @@ export function LectureSidebar({
 								<button
 									key={tag}
 									type="button"
+									aria-pressed={active}
 									onClick={() => setSelectedTag(active ? null : tag)}
 									className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
 										active
@@ -693,6 +696,7 @@ export function LectureSidebar({
 										>
 											<button
 												type="button"
+												aria-expanded={!isCollapsed}
 												onClick={() =>
 													setCollapsedCourses((prev) => ({
 														...prev,
@@ -807,6 +811,9 @@ export function LectureSidebar({
 																		>
 																			<button
 																				type="button"
+																				aria-current={
+																					isSelected ? "true" : undefined
+																				}
 																				onClick={() => setActiveLecture(lec.id)}
 																				className="min-w-0 flex-1 text-left"
 																			>

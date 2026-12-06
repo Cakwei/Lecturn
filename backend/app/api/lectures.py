@@ -73,6 +73,16 @@ def _validate_media_filename(name: str) -> None:
         )
 
 
+def _sanitize_media_mime(raw_mime: str | None, filename: str) -> str:
+    candidate = (raw_mime or "").split(";", 1)[0].strip().lower()
+    if candidate.startswith(("audio/", "video/")):
+        return candidate
+    guessed = (mimetypes.guess_type(filename)[0] or "").lower()
+    if guessed.startswith(("audio/", "video/")):
+        return guessed
+    return "application/octet-stream"
+
+
 @router.get("", response_model=list[LectureResponse])
 async def list_lectures(db: DbDep) -> list[Lecture]:
     """List all lectures ordered by most recently created."""
@@ -96,23 +106,28 @@ async def upload_lecture(
     dest_path = settings.media_dir / f"{lecture_id}_{safe_name}"
 
     total_bytes = 0
-    async with aiofiles.open(dest_path, "wb") as out:
-        while chunk := await file.read(1024 * 1024):
-            total_bytes += len(chunk)
-            if total_bytes > MAX_UPLOAD_BYTES:
-                await out.close()
-                dest_path.unlink(missing_ok=True)
-                raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    detail="Uploaded file exceeds maximum allowed size",
-                )
-            await out.write(chunk)
+    try:
+        async with aiofiles.open(dest_path, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_BYTES:
+                    await out.close()
+                    dest_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="Uploaded file exceeds maximum allowed size",
+                    )
+                await out.write(chunk)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to save uploaded media file",
+        ) from exc
 
-    mime_type = (
-        file.content_type
-        or mimetypes.guess_type(safe_name)[0]
-        or "application/octet-stream"
-    )
+    mime_type = _sanitize_media_mime(file.content_type, safe_name)
 
     lecture = Lecture(
         id=lecture_id,
@@ -255,20 +270,25 @@ async def append_upload_chunk(
 
         total_bytes = int(meta["total_bytes"])
         chunk_written = 0
-        async with aiofiles.open(part_path, "ab") as out:
-            while buf := await chunk.read(1024 * 1024):
-                chunk_written += len(buf)
-                if chunk_written > MAX_CHUNK_BYTES:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail="Chunk exceeds maximum allowed size",
-                    )
-                if current_size + chunk_written > total_bytes:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Chunk exceeds declared total_bytes",
-                    )
-                await out.write(buf)
+        try:
+            async with aiofiles.open(part_path, "ab") as out:
+                while buf := await chunk.read(1024 * 1024):
+                    chunk_written += len(buf)
+                    if chunk_written > MAX_CHUNK_BYTES:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail="Chunk exceeds maximum allowed size",
+                        )
+                    if current_size + chunk_written > total_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Chunk exceeds declared total_bytes",
+                        )
+                    await out.write(buf)
+        except Exception:
+            with open(part_path, "r+b") as f:
+                f.truncate(current_size)
+            raise
 
         received_bytes = part_path.stat().st_size
         if received_bytes < total_bytes:
@@ -288,6 +308,7 @@ async def append_upload_chunk(
             shutil.move(str(part_path), str(dest_path))
         meta_path.unlink(missing_ok=True)
         shutil.rmtree(session_dir, ignore_errors=True)
+        _upload_locks.pop(upload_key, None)
         _upload_locks.pop(upload_key, None)
 
         lecture = Lecture(
@@ -336,6 +357,11 @@ async def update_lecture(
         )
 
     for field, value in payload.model_dump(exclude_unset=True).items():
+        if field == "title" and value is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Title cannot be null",
+            )
         if field == "tags":
             cleaned = list(
                 dict.fromkeys(str(t).strip() for t in (value or []) if str(t).strip())
@@ -363,6 +389,10 @@ async def delete_lecture(lecture_id: str, db: DbDep) -> None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Lecture not found"
         )
+
+    from app.stt.worker import job_manager
+
+    await job_manager.cancel(lecture_id)
 
     if lecture.media_path:
         media_p = Path(lecture.media_path).resolve()

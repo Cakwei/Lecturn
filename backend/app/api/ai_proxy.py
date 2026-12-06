@@ -2,6 +2,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 from collections.abc import AsyncIterator
 from typing import Literal
 from urllib.parse import urlparse
@@ -60,6 +61,21 @@ def _validate_model(model: str) -> str:
     return cleaned
 
 
+def _check_ip_allowed(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, allow_remote: bool) -> None:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+        ip_obj = ip_obj.ipv4_mapped
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ollama_host cannot target link-local, multicast, or reserved addresses",
+        )
+    if allow_remote and (ip_obj.is_private or ip_obj.is_loopback):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Remote ollama_host cannot resolve to private or loopback addresses",
+        )
+
+
 def _validate_ollama_host(raw_host: str) -> str:
     parsed = urlparse(raw_host.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -73,22 +89,31 @@ def _validate_ollama_host(raw_host: str) -> str:
             detail="ollama_host must not contain credentials",
         )
     hostname = parsed.hostname.lower()
-    try:
-        ip = ipaddress.ip_address(hostname)
-        if ip.is_link_local or ip.is_multicast:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="ollama_host cannot target link-local or multicast addresses",
-            )
-    except ValueError:
-        pass
-
     allow_remote = os.environ.get("LECTURE_TRANSCRIBE_ALLOW_REMOTE_OLLAMA") == "true"
     if not allow_remote and hostname not in _LOOPBACK_HOSTS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Remote ollama_host is disabled; use localhost/127.0.0.1",
         )
+
+    try:
+        ip = ipaddress.ip_address(hostname)
+        _check_ip_allowed(ip, allow_remote=allow_remote)
+    except ValueError:
+        if allow_remote:
+            try:
+                infos = socket.getaddrinfo(hostname, parsed.port or 11434, type=socket.SOCK_STREAM)
+                for info in infos:
+                    addr = info[4][0]
+                    _check_ip_allowed(ipaddress.ip_address(addr), allow_remote=True)
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Could not resolve remote ollama_host",
+                ) from exc
+
     port_part = f":{parsed.port}" if parsed.port else ""
     host_fmt = f"[{hostname}]" if ":" in hostname else hostname
     return f"{parsed.scheme}://{host_fmt}{port_part}"
@@ -173,6 +198,11 @@ async def _stream_gemini(
     req: AiChatRequest, api_key: str
 ) -> AsyncIterator[str]:
     model = _validate_model(req.model)
+    if "/" in model:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Gemini model name",
+        )
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model}:streamGenerateContent?alt=sse"
@@ -266,9 +296,9 @@ async def proxy_ai_chat(
     WebViews never hit provider CORS restrictions. Keys are never stored.
     """
     api_key = _require_key(req.provider, x_api_key)
-    _validate_model(req.model)
+    req.model = _validate_model(req.model)
     if req.provider == "ollama":
-        _validate_ollama_host(req.ollama_host)
+        req.ollama_host = _validate_ollama_host(req.ollama_host)
     stream = await _dispatch_stream(req, api_key)
 
     if req.stream:
@@ -291,14 +321,27 @@ async def test_ai_connection(
 ) -> dict[str, str]:
     """Send a minimal 1-turn check to verify the user's BYOK key and model."""
     api_key = _require_key(req.provider, x_api_key)
+    cleaned_model = _validate_model(req.model)
+    cleaned_host = (
+        _validate_ollama_host(req.ollama_host)
+        if req.provider == "ollama"
+        else req.ollama_host
+    )
     chat_req = AiChatRequest(
         provider=req.provider,
-        model=req.model,
+        model=cleaned_model,
         system="Reply with OK.",
         messages=[ChatMessageInput(role="user", content="ping")],
-        ollama_host=req.ollama_host,
+        ollama_host=cleaned_host,
         stream=False,
     )
     stream = await _dispatch_stream(chat_req, api_key)
-    reply = "".join([part async for part in stream]).strip()
+    chunks: list[str] = []
+    total_len = 0
+    async for part in stream:
+        total_len += len(part)
+        if total_len > _MAX_NON_STREAM_CHARS:
+            break
+        chunks.append(part)
+    reply = "".join(chunks).strip()
     return {"status": "ok", "reply": reply[:60]}

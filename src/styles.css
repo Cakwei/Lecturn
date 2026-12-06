@@ -114,7 +114,7 @@ dialog::backdrop {
   --muted-foreground: oklch(0.72 0.035 190);
   --accent: oklch(0.27 0.045 195);
   --accent-foreground: oklch(0.96 0.02 178);
-  --destructive: oklch(0.45 0.16 25);
+  --destructive: oklch(0.66 0.19 25);
   --destructive-foreground: oklch(0.96 0.02 25);
   --border: oklch(0.29 0.03 210);
   --input: oklch(0.29 0.03 210);

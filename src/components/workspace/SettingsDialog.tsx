@@ -570,7 +570,6 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 									value={serverUrl}
 									onChange={(e) => setServerUrl(e.target.value)}
 									placeholder="http://127.0.0.1:8765"
-									autoFocus
 								/>
 								{capsLoading ? (
 									<div className="h-9 animate-pulse rounded-md bg-muted/60" />

@@ -43,6 +43,7 @@ def build_range_response(
     headers = {
         "Accept-Ranges": "bytes",
         "Content-Type": mime_type or "application/octet-stream",
+        "X-Content-Type-Options": "nosniff",
     }
 
     if not range_header:
@@ -75,12 +76,13 @@ def build_range_response(
             headers={"Content-Range": f"bytes */{file_size}"},
         ) from exc
 
-    if start < 0 or end >= file_size or start > end:
+    if start < 0 or start >= file_size or start > end:
         raise HTTPException(
             status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
             detail="Requested range out of bounds",
             headers={"Content-Range": f"bytes */{file_size}"},
         )
+    end = min(end, file_size - 1)
 
     content_length = end - start + 1
     headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"

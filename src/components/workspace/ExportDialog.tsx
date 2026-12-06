@@ -149,9 +149,9 @@ export function ExportDialog({
 		>
 			<form onSubmit={handleExport} className="space-y-4 p-6">
 				<div className="flex items-center justify-between">
-					<h1 id={titleId} className="text-lg font-semibold">
+					<h2 id={titleId} className="text-lg font-semibold">
 						Export Lecture
-					</h1>
+					</h2>
 					<Button
 						type="button"
 						variant="ghost"
@@ -164,8 +164,9 @@ export function ExportDialog({
 				</div>
 
 				<div className="space-y-1.5">
-					<Label>Format</Label>
+					<Label htmlFor={`${titleId}-format`}>Format</Label>
 					<select
+						id={`${titleId}-format`}
 						value={format}
 						onChange={(e) => handleFormatChange(e.target.value as ExportFormat)}
 						className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm"
