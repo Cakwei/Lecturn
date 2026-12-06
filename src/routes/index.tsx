@@ -381,6 +381,7 @@ function LectureWorkspace() {
 		const cleanup = () => {
 			window.removeEventListener("pointermove", onMove);
 			window.removeEventListener("pointerup", onUp);
+			window.removeEventListener("pointercancel", onUp);
 			document.body.style.cursor = "";
 			document.body.style.userSelect = "";
 		};
@@ -389,6 +390,7 @@ function LectureWorkspace() {
 		document.body.style.userSelect = "none";
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
+		window.addEventListener("pointercancel", onUp);
 		resizeCleanupRef.current = cleanup;
 	};
 
@@ -555,6 +557,10 @@ function LectureWorkspace() {
 	}, [backendReady, queryClient, refetchLectures]);
 
 	const activeLecture = lectures.find((l) => l.id === activeLectureId) ?? null;
+	const isActiveVideo = activeLecture
+		? activeLecture.mime_type.startsWith("video/") ||
+			/\.(mp4|mkv|mov|webm|m4v|avi)$/i.test(activeLecture.original_filename)
+		: false;
 
 	const { data: summaries = [] } = useQuery({
 		queryKey: ["summaries", activeLecture?.id ?? "none"],
@@ -593,182 +599,194 @@ function LectureWorkspace() {
 					: "Starting Up";
 
 		return (
-			<div className="relative flex h-dvh flex-col items-center justify-center overflow-hidden bg-background p-6 text-foreground">
-				{/* Subtle ambient glow */}
-				<div
-					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,hsl(var(--primary)/0.16),transparent_65%)]"
-				/>
+			<>
+				<main className="relative flex h-dvh flex-col items-center justify-center overflow-hidden bg-background p-6 text-foreground">
+					{/* Subtle ambient glow */}
+					<div
+						aria-hidden="true"
+						className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top,hsl(var(--primary)/0.16),transparent_65%)]"
+					/>
 
-				<div className="relative w-full max-w-md space-y-6 rounded-2xl border border-border/60 bg-card/90 p-8 shadow-2xl ring-1 ring-border/40 backdrop-blur-xl">
-					<div className="flex items-center justify-between">
-						<div className="flex items-center gap-3">
-							<img
-								src="/lecturn-logo.png"
-								alt="Lecturn"
-								className="size-9 rounded-xl shadow-sm ring-1 ring-border/50"
-							/>
-							<div>
-								<span className="block text-base font-semibold tracking-tight">
-									Lecturn
+					<div className="relative w-full max-w-md space-y-6 rounded-2xl border border-border/60 bg-card/90 p-8 shadow-2xl ring-1 ring-border/40 backdrop-blur-xl">
+						<div className="flex items-center justify-between">
+							<div className="flex items-center gap-3">
+								<img
+									src="/lecturn-logo.png"
+									alt="Lecturn"
+									className="size-9 rounded-xl shadow-sm ring-1 ring-border/50"
+								/>
+								<div>
+									<h1 className="text-base font-semibold tracking-tight">
+										Lecturn
+									</h1>
+									<span className="block text-[11px] text-muted-foreground">
+										3+ hour lecture workspace
+									</span>
+								</div>
+							</div>
+							<div className="flex items-center gap-1.5">
+								<span
+									className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+										isErr
+											? "bg-destructive/15 text-destructive"
+											: "bg-primary/15 text-primary"
+									}`}
+								>
+									<span
+										className={`size-1.5 rounded-full ${
+											isErr ? "bg-destructive" : "animate-pulse bg-primary"
+										}`}
+									/>
+									{stageLabel}
 								</span>
-								<span className="block text-[11px] text-muted-foreground">
-									3+ hour lecture workspace
-								</span>
+								<Button
+									type="button"
+									variant="ghost"
+									size="icon-xs"
+									onClick={toggleTheme}
+									aria-label={
+										theme === "dark"
+											? "Switch to light mode"
+											: "Switch to dark mode"
+									}
+									title={
+										theme === "dark"
+											? "Switch to light mode"
+											: "Switch to dark mode"
+									}
+								>
+									{theme === "dark" ? (
+										<Sun className="size-3.5" />
+									) : (
+										<Moon className="size-3.5" />
+									)}
+								</Button>
 							</div>
 						</div>
-						<div className="flex items-center gap-1.5">
-							<span
-								className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-									isErr
-										? "bg-destructive/15 text-destructive"
-										: "bg-primary/15 text-primary"
+
+						{/* Animated Pixel Character Track */}
+						<div className="relative h-16 w-full overflow-hidden rounded-xl border border-border/60 bg-muted/40">
+							{/* Pixel ground line */}
+							<div className="absolute inset-x-4 bottom-2.5 h-0.5 bg-[repeating-linear-gradient(to_right,hsl(var(--muted-foreground)/0.3)_0_6px,transparent_6px_12px)]" />
+
+							<div
+								className={`absolute bottom-2.5 left-0 ${
+									isErr ? "translate-x-36" : "animate-pixel-walk"
 								}`}
 							>
-								<span
-									className={`size-1.5 rounded-full ${
-										isErr ? "bg-destructive" : "animate-pulse bg-primary"
-									}`}
-								/>
-								{stageLabel}
-							</span>
-							<Button
-								type="button"
-								variant="ghost"
-								size="icon-xs"
-								onClick={toggleTheme}
-								aria-label={
-									theme === "dark"
-										? "Switch to light mode"
-										: "Switch to dark mode"
-								}
-								title={
-									theme === "dark"
-										? "Switch to light mode"
-										: "Switch to dark mode"
-								}
+								<svg
+									width="32"
+									height="32"
+									viewBox="0 0 16 16"
+									shapeRendering="crispEdges"
+									aria-hidden="true"
+									className="drop-shadow-sm"
+								>
+									{/* Head / Hood */}
+									<rect x="5" y="1" width="6" height="1" fill="#0f766e" />
+									<rect x="4" y="2" width="8" height="4" fill="#14b8a6" />
+									{/* Face + Visor */}
+									<rect x="6" y="3" width="5" height="2" fill="#0f172a" />
+									<rect x="9" y="3" width="1" height="1" fill="#5eead4" />
+									{/* Body / Backpack */}
+									<rect x="3" y="6" width="2" height="4" fill="#0f766e" />
+									<rect x="5" y="6" width="6" height="5" fill="#2dd4bf" />
+									{/* Tiny glowing note/arm */}
+									<rect x="11" y="7" width="2" height="2" fill="#99f6e4" />
+									{/* Alternating pixel legs */}
+									<rect
+										x="5"
+										y="11"
+										width="2"
+										height="3"
+										fill="#0f172a"
+										className={isErr ? "" : "animate-pixel-leg-a"}
+									/>
+									<rect
+										x="9"
+										y="11"
+										width="2"
+										height="3"
+										fill="#0f172a"
+										className={isErr ? "" : "animate-pixel-leg-b"}
+									/>
+								</svg>
+							</div>
+						</div>
+
+						<div
+							role={isErr ? "alert" : "status"}
+							aria-live={isErr ? "assertive" : "polite"}
+							className="space-y-1.5 text-center"
+						>
+							<p
+								className={`text-sm font-medium ${
+									isErr ? "text-destructive" : "text-foreground"
+								}`}
 							>
-								{theme === "dark" ? (
-									<Sun className="size-3.5" />
-								) : (
-									<Moon className="size-3.5" />
-								)}
+								{isErr ? "Backend could not start" : "Preparing your workspace"}
+							</p>
+							<p className="text-xs leading-relaxed text-muted-foreground">
+								{statusMessage}
+							</p>
+							{!isErr && (
+								<div
+									role="progressbar"
+									aria-label={statusMessage}
+									className="mx-auto mt-2 h-1 w-48 overflow-hidden rounded-full bg-secondary"
+								>
+									<div className="animate-indeterminate-bar h-full w-1/3 rounded-full bg-primary" />
+								</div>
+							)}
+						</div>
+
+						<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => {
+									void refetchBackendStatus();
+									void refetchLectures();
+								}}
+							>
+								<RefreshCw className="size-3.5" />
+								Retry
+							</Button>
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => setSettingsOpen(true)}
+							>
+								<Settings className="size-3.5" />
+								Settings
+							</Button>
+							<Button
+								variant="ghost"
+								size="sm"
+								onClick={() => setBypassLoadingScreen(true)}
+							>
+								Continue
 							</Button>
 						</div>
 					</div>
-
-					{/* Animated Pixel Character Track */}
-					<div className="relative h-16 w-full overflow-hidden rounded-xl border border-border/60 bg-muted/40">
-						{/* Pixel ground line */}
-						<div className="absolute inset-x-4 bottom-2.5 h-0.5 bg-[repeating-linear-gradient(to_right,hsl(var(--muted-foreground)/0.3)_0_6px,transparent_6px_12px)]" />
-
-						<div
-							className={`absolute bottom-2.5 left-0 ${
-								isErr ? "translate-x-36" : "animate-pixel-walk"
-							}`}
-						>
-							<svg
-								width="32"
-								height="32"
-								viewBox="0 0 16 16"
-								shapeRendering="crispEdges"
-								aria-hidden="true"
-								className="drop-shadow-sm"
-							>
-								{/* Head / Hood */}
-								<rect x="5" y="1" width="6" height="1" fill="#0f766e" />
-								<rect x="4" y="2" width="8" height="4" fill="#14b8a6" />
-								{/* Face + Visor */}
-								<rect x="6" y="3" width="5" height="2" fill="#0f172a" />
-								<rect x="9" y="3" width="1" height="1" fill="#5eead4" />
-								{/* Body / Backpack */}
-								<rect x="3" y="6" width="2" height="4" fill="#0f766e" />
-								<rect x="5" y="6" width="6" height="5" fill="#2dd4bf" />
-								{/* Tiny glowing note/arm */}
-								<rect x="11" y="7" width="2" height="2" fill="#99f6e4" />
-								{/* Alternating pixel legs */}
-								<rect
-									x="5"
-									y="11"
-									width="2"
-									height="3"
-									fill="#0f172a"
-									className={isErr ? "" : "animate-pixel-leg-a"}
-								/>
-								<rect
-									x="9"
-									y="11"
-									width="2"
-									height="3"
-									fill="#0f172a"
-									className={isErr ? "" : "animate-pixel-leg-b"}
-								/>
-							</svg>
-						</div>
-					</div>
-
-					<div className="space-y-1.5 text-center">
-						<p
-							className={`text-sm font-medium ${
-								isErr ? "text-destructive" : "text-foreground"
-							}`}
-						>
-							{isErr ? "Backend could not start" : "Preparing your workspace"}
-						</p>
-						<p className="text-xs leading-relaxed text-muted-foreground">
-							{statusMessage}
-						</p>
-						{!isErr && (
-							<div
-								role="progressbar"
-								aria-label={statusMessage}
-								className="mx-auto mt-2 h-1 w-48 overflow-hidden rounded-full bg-secondary"
-							>
-								<div className="animate-indeterminate-bar h-full w-1/3 rounded-full bg-primary" />
-							</div>
-						)}
-					</div>
-
-					<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={() => {
-								void refetchBackendStatus();
-								void refetchLectures();
-							}}
-						>
-							<RefreshCw className="size-3.5" />
-							Retry
-						</Button>
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={() => setSettingsOpen(true)}
-						>
-							<Settings className="size-3.5" />
-							Settings
-						</Button>
-						<Button
-							variant="ghost"
-							size="sm"
-							onClick={() => setBypassLoadingScreen(true)}
-						>
-							Continue
-						</Button>
-					</div>
-				</div>
+				</main>
 
 				<SettingsDialog
 					open={settingsOpen}
 					onClose={() => setSettingsOpen(false)}
 				/>
-			</div>
+			</>
 		);
 	}
 
 	return (
 		<div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+			<a
+				href="#main-content"
+				className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-primary-foreground"
+			>
+				Skip to main content
+			</a>
 			{lecturesError && backendStatus && backendStatus.stage !== "running" && (
 				<output
 					className={`block border-b px-4 py-2 text-xs ${
@@ -782,11 +800,14 @@ function LectureWorkspace() {
 			)}
 
 			{/* Mobile Tab Switcher (hidden on lg+ desktop 3-pane layout) */}
-			<nav
+			<div
 				aria-label="Workspace sections"
+				role="tablist"
 				className="flex items-center justify-around border-b border-border bg-card px-2 py-1.5 lg:hidden"
 			>
 				<Button
+					role="tab"
+					aria-selected={mobileTab === "library"}
 					variant={mobileTab === "library" ? "secondary" : "ghost"}
 					size="sm"
 					onClick={() => setMobileTab("library")}
@@ -795,6 +816,8 @@ function LectureWorkspace() {
 					Library
 				</Button>
 				<Button
+					role="tab"
+					aria-selected={mobileTab === "transcript"}
 					variant={mobileTab === "transcript" ? "secondary" : "ghost"}
 					size="sm"
 					onClick={() => setMobileTab("transcript")}
@@ -803,14 +826,16 @@ function LectureWorkspace() {
 					Transcript
 				</Button>
 				<Button
+					role="tab"
+					aria-selected={mobileTab === "ai"}
 					variant={mobileTab === "ai" ? "secondary" : "ghost"}
 					size="sm"
 					onClick={() => setMobileTab("ai")}
 				>
 					<BookOpen className="size-4" />
-					Summary & Q&A
+					Summary &amp; Q&amp;A
 				</Button>
-			</nav>
+			</div>
 
 			{/* Responsive 3-Pane Resizable Desktop Flex / Tabbed Mobile View */}
 			<div
@@ -866,14 +891,16 @@ function LectureWorkspace() {
 				/>
 
 				<main
-					className={`flex min-h-0 min-w-0 flex-1 flex-col ${mobileTab === "transcript" ? "flex" : "hidden"} lg:flex`}
+					id="main-content"
+					tabIndex={-1}
+					className={`flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none ${mobileTab === "transcript" ? "flex" : "hidden"} lg:flex`}
 				>
 					{activeLecture ? (
 						<>
 							<div className="border-b border-border bg-card/50 px-4 py-2.5">
-								<h2 className="truncate text-base font-semibold">
+								<h1 className="truncate text-base font-semibold">
 									{activeLecture.title}
-								</h2>
+								</h1>
 								<p className="truncate text-xs text-muted-foreground">
 									{activeLecture.original_filename}
 									{activeLecture.course ? ` • ${activeLecture.course}` : ""}
@@ -883,25 +910,34 @@ function LectureWorkspace() {
 								lecture={activeLecture}
 								videoMaxHeight={videoMaxHeight}
 							/>
-							<hr
-								aria-orientation="horizontal"
-								aria-label="Resize video player height"
-								aria-valuemin={MIN_VIDEO_HEIGHT}
-								aria-valuemax={MAX_VIDEO_HEIGHT}
-								aria-valuenow={videoMaxHeight}
-								tabIndex={0}
-								onPointerDown={startVideoResize}
-								onKeyDown={(e) => {
-									if (e.key === "ArrowUp") {
-										e.preventDefault();
-										updateVideoHeight((h) => h - 16);
-									} else if (e.key === "ArrowDown") {
-										e.preventDefault();
-										updateVideoHeight((h) => h + 16);
+							{isActiveVideo && (
+								<hr
+									aria-orientation="horizontal"
+									aria-label="Resize video player height"
+									aria-valuemin={MIN_VIDEO_HEIGHT}
+									aria-valuemax={MAX_VIDEO_HEIGHT}
+									aria-valuenow={videoMaxHeight}
+									tabIndex={0}
+									title="Drag to resize video (double-click to reset)"
+									onPointerDown={startVideoResize}
+									onDoubleClick={() =>
+										updateVideoHeight(() => DEFAULT_VIDEO_HEIGHT)
 									}
-								}}
-								className="m-0 h-1.5 w-full shrink-0 cursor-row-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none"
-							/>
+									onKeyDown={(e) => {
+										if (e.key === "ArrowUp") {
+											e.preventDefault();
+											updateVideoHeight((h) => h - 16);
+										} else if (e.key === "ArrowDown") {
+											e.preventDefault();
+											updateVideoHeight((h) => h + 16);
+										} else if (e.key === "Home") {
+											e.preventDefault();
+											updateVideoHeight(() => DEFAULT_VIDEO_HEIGHT);
+										}
+									}}
+									className="m-0 h-1.5 w-full shrink-0 cursor-row-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:ring-2 focus-visible:ring-ring"
+								/>
+							)}
 							<TranscriptViewer
 								key={activeLecture.id}
 								lecture={activeLecture}
@@ -913,9 +949,9 @@ function LectureWorkspace() {
 						<div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
 							<FileAudio className="size-12 text-muted-foreground/40" />
 							<div className="max-w-sm space-y-1">
-								<h2 className="text-lg font-semibold">
+								<h1 className="text-lg font-semibold">
 									Select or Import a Lecture
-								</h2>
+								</h1>
 								<p className="text-sm text-muted-foreground">
 									Import a 3+ hour audio or video lecture from the sidebar to
 									transcribe with Whisper and generate a structured study guide.
@@ -962,7 +998,7 @@ function LectureWorkspace() {
 				/>
 
 				<div
-					className={`min-h-0 w-full min-w-80 lg:w-[var(--ai-w)] lg:shrink-0 ${mobileTab === "ai" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
+					className={`min-h-0 w-full min-w-[280px] lg:w-[var(--ai-w)] lg:shrink-0 ${mobileTab === "ai" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
 				>
 					{activeLecture ? (
 						<SummaryAndChatPane
@@ -970,7 +1006,10 @@ function LectureWorkspace() {
 							lecture={activeLecture}
 						/>
 					) : (
-						<aside className="hidden h-full items-center justify-center border-l border-border bg-card p-6 text-center text-xs text-muted-foreground lg:flex">
+						<aside
+							aria-label="Summary and Q&A"
+							className="hidden h-full items-center justify-center border-l border-border bg-card p-6 text-center text-xs text-muted-foreground lg:flex"
+						>
 							Summary & Q&A will appear once a lecture is selected.
 						</aside>
 					)}

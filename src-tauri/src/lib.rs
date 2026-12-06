@@ -163,9 +163,20 @@ fn pick_media_file() -> Result<Option<String>, String> {
   }
 }
 
+fn is_allowed_secret_key(key: &str) -> bool {
+  matches!(
+    key,
+    "ai_key_gemini" | "ai_key_anthropic" | "ai_key_openai" | "ai_key_ollama" | "hf_token"
+  )
+}
+
 #[tauri::command]
 fn get_secret(key: String) -> Result<Option<String>, String> {
-  let entry = keyring::Entry::new("lecturn", key.trim()).map_err(|e| e.to_string())?;
+  let k = key.trim();
+  if !is_allowed_secret_key(k) {
+    return Err("Unsupported secret key".to_string());
+  }
+  let entry = keyring::Entry::new("lecturn", k).map_err(|e| e.to_string())?;
   match entry.get_password() {
     Ok(val) => Ok(if val.is_empty() { None } else { Some(val) }),
     Err(keyring::Error::NoEntry) => Ok(None),
@@ -175,7 +186,11 @@ fn get_secret(key: String) -> Result<Option<String>, String> {
 
 #[tauri::command]
 fn set_secret(key: String, value: String) -> Result<(), String> {
-  let entry = keyring::Entry::new("lecturn", key.trim()).map_err(|e| e.to_string())?;
+  let k = key.trim();
+  if !is_allowed_secret_key(k) {
+    return Err("Unsupported secret key".to_string());
+  }
+  let entry = keyring::Entry::new("lecturn", k).map_err(|e| e.to_string())?;
   let trimmed = value.trim();
   if trimmed.is_empty() {
     match entry.delete_credential() {
@@ -597,9 +612,10 @@ fn save_export_file(
 ) -> Result<String, String> {
   let trimmed_name = filename.trim();
   if trimmed_name.is_empty()
+    || trimmed_name == "."
+    || trimmed_name == ".."
     || trimmed_name.contains('/')
     || trimmed_name.contains('\\')
-    || trimmed_name.contains("..")
   {
     return Err("Invalid export filename".to_string());
   }
@@ -620,6 +636,13 @@ fn save_export_file(
   }
 
   let full_path = canon_dir.join(safe_name);
+  if full_path
+    .symlink_metadata()
+    .map(|m| m.file_type().is_symlink())
+    .unwrap_or(false)
+  {
+    return Err("Refusing to overwrite symlink target".to_string());
+  }
   std::fs::write(&full_path, content.as_bytes()).map_err(|e| e.to_string())?;
   Ok(full_path.to_string_lossy().to_string())
 }

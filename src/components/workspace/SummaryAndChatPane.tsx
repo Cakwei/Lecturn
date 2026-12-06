@@ -281,9 +281,18 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 	const activeSummary = summaries[0];
 
 	return (
-		<aside className="flex h-full min-h-0 flex-col border-l border-border bg-card">
-			<div className="flex items-center gap-1 border-b border-border px-3 py-2">
+		<aside
+			aria-label="Summary and Q&A"
+			className="flex h-full min-h-0 flex-col border-l border-border bg-card"
+		>
+			<div
+				role="tablist"
+				aria-label="Study tools"
+				className="flex items-center gap-1 border-b border-border px-3 py-2"
+			>
 				<Button
+					role="tab"
+					aria-selected={tab === "summary"}
 					variant={tab === "summary" ? "secondary" : "ghost"}
 					size="sm"
 					onClick={() => setTab("summary")}
@@ -292,6 +301,8 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 					Summary
 				</Button>
 				<Button
+					role="tab"
+					aria-selected={tab === "chat"}
 					variant={tab === "chat" ? "secondary" : "ghost"}
 					size="sm"
 					onClick={() => setTab("chat")}
@@ -425,6 +436,7 @@ export function SummaryAndChatPane({ lecture }: SummaryAndChatPaneProps) {
 						className="flex items-center gap-2 border-t border-border p-3"
 					>
 						<Input
+							aria-label="Ask a question about this lecture"
 							value={chatInput}
 							onChange={(e) => setChatInput(e.target.value)}
 							placeholder={

@@ -81,7 +81,7 @@ export function TranscriptViewer({
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
-			if (document.querySelector("dialog[open]")) return;
+			if (document.querySelector("dialog[open], [role='dialog']")) return;
 			const target = e.target as HTMLElement | null;
 			if (
 				target &&
@@ -317,20 +317,26 @@ export function TranscriptViewer({
 		return null;
 	}, [segments, currentTimeMs]);
 
-	useEffect(() => {
-		if (autoScroll && activeSegmentId !== null && activeRef.current) {
-			activeRef.current.scrollIntoView({
-				block: "nearest",
-				behavior: "smooth",
-			});
-		}
-	}, [activeSegmentId, autoScroll]);
-
 	const filteredSegments = useMemo(() => {
 		const q = searchQuery.trim().toLowerCase();
 		if (!q) return segments;
 		return segments.filter((s) => s.text.toLowerCase().includes(q));
 	}, [segments, searchQuery]);
+
+	useEffect(() => {
+		if (!autoScroll || activeSegmentId === null) return;
+		const idx = filteredSegments.findIndex((s) => s.id === activeSegmentId);
+		if (idx >= visibleCount) {
+			setVisibleCount(idx + 50);
+			return;
+		}
+		if (activeRef.current) {
+			activeRef.current.scrollIntoView({
+				block: "nearest",
+				behavior: "smooth",
+			});
+		}
+	}, [activeSegmentId, autoScroll, filteredSegments, visibleCount]);
 
 	const visibleSegments = useMemo(
 		() => filteredSegments.slice(0, visibleCount),
@@ -534,11 +540,14 @@ export function TranscriptViewer({
 									min={1}
 									max={10}
 									value={beamSize}
-									onChange={(e) =>
+									onChange={(e) => {
+										const parsed = Number(e.target.value);
 										setBeamSize(
-											Math.min(10, Math.max(1, Number(e.target.value) || 5)),
-										)
-									}
+											Number.isNaN(parsed)
+												? 5
+												: Math.min(10, Math.max(1, parsed)),
+										);
+									}}
 									className="h-7 w-14 text-xs"
 								/>
 							</div>
@@ -559,11 +568,14 @@ export function TranscriptViewer({
 									max={1}
 									step={0.05}
 									value={noSpeechThreshold}
-									onChange={(e) =>
+									onChange={(e) => {
+										const parsed = Number(e.target.value);
 										setNoSpeechThreshold(
-											Math.min(1, Math.max(0, Number(e.target.value) || 0.8)),
-										)
-									}
+											Number.isNaN(parsed)
+												? 0.8
+												: Math.min(1, Math.max(0, parsed)),
+										);
+									}}
 									className="h-7 w-16 text-xs"
 								/>
 							</div>
@@ -638,6 +650,7 @@ export function TranscriptViewer({
 						<Input
 							ref={searchInputRef}
 							type="search"
+							aria-label="Search transcript"
 							placeholder="Search transcript ( / )..."
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
@@ -648,6 +661,7 @@ export function TranscriptViewer({
 					<Button
 						variant="ghost"
 						size="xs"
+						aria-pressed={autoScroll}
 						onClick={() =>
 							workspaceStore.setState((prev) => ({
 								...prev,
@@ -703,6 +717,7 @@ export function TranscriptViewer({
 							type="button"
 							variant="ghost"
 							size="xs"
+							aria-expanded={showSlides}
 							onClick={() => setShowSlides((v) => !v)}
 						>
 							{showSlides ? "Hide" : "Show"}

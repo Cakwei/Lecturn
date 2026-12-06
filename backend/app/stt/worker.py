@@ -101,6 +101,17 @@ class TranscriptionJobManager:
         self._pause_flags.add(lecture_id)
         return True
 
+    async def cancel(self, lecture_id: str) -> None:
+        """Cancel and await any active transcription job for `lecture_id`."""
+        self._pause_flags.discard(lecture_id)
+        task = self._tasks.pop(lecture_id, None)
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
     async def _prepare_chunks(self, lecture: Lecture, db) -> list[AudioChunk]:
         """Return existing chunks if resuming, or probe & plan new chunks."""
         existing_res = await db.execute(

@@ -27,7 +27,14 @@ router = APIRouter(prefix="/api/system", tags=["system"])
 def _dir_size_bytes(path: Path) -> int:
     if not path.exists():
         return 0
-    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+    total = 0
+    for p in path.rglob("*"):
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return total
 
 
 @router.get("/health")
@@ -43,7 +50,7 @@ async def ensure_storage() -> dict[str, bool]:
     db_path = (
         Path(db_file)
         if db_file and db_file != ":memory:"
-        else settings.data_dir / "lecturn.db"
+        else settings.db_path
     )
     exists = settings.data_dir.is_dir() and db_path.is_file()
     if not exists:
@@ -109,7 +116,12 @@ async def get_storage_usage() -> StorageUsageResponse:
     chunks_bytes = _dir_size_bytes(settings.chunks_dir)
     slides_bytes = _dir_size_bytes(settings.slides_dir)
     models_bytes = _dir_size_bytes(settings.ocr_models_dir)
-    db_path = settings.data_dir / "lecturn.db"
+    db_file = db_mod.engine.url.database
+    db_path = (
+        Path(db_file)
+        if db_file and db_file != ":memory:"
+        else settings.db_path
+    )
     db_bytes = db_path.stat().st_size if db_path.is_file() else 0
     total = media_bytes + chunks_bytes + slides_bytes + models_bytes + db_bytes
     return StorageUsageResponse(

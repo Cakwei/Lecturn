@@ -187,6 +187,8 @@ async def delete_slide(lecture_id: str, slide_id: str, db: DbDep) -> None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Slide not found"
         )
-    Path(slide.image_path).unlink(missing_ok=True)
+    img_p = Path(slide.image_path).resolve()
+    if img_p.is_relative_to(settings.slides_dir.resolve()):
+        img_p.unlink(missing_ok=True)
     await db.delete(slide)
     await db.commit()

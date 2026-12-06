@@ -137,6 +137,20 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 		setDurationMs(lecture.duration_ms ?? 0);
 	}, [lecture.duration_ms]);
 
+	// Reset AudioContext source flag when switching between <video> and <audio>, and close on unmount
+	useEffect(() => {
+		void isVideo;
+		sourceConnectedRef.current = false;
+	}, [isVideo]);
+
+	useEffect(() => {
+		return () => {
+			void audioCtxRef.current?.close();
+			audioCtxRef.current = null;
+			gainNodeRef.current = null;
+		};
+	}, []);
+
 	// Reset playback cleanly whenever switching to a different lecture
 	useEffect(() => {
 		void mediaUrl;
@@ -151,8 +165,9 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 			el.pause();
 			el.currentTime = 0;
 			el.load();
+			el.playbackRate = playbackRate;
 		}
-	}, [mediaUrl]);
+	}, [mediaUrl, playbackRate]);
 
 	// Handle external seek requests (from transcript lines or summary timestamps)
 	useEffect(() => {
@@ -214,8 +229,9 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
-			if (document.querySelector("dialog[open]")) return;
+			if (document.querySelector("dialog[open], [role='dialog']")) return;
 			const target = e.target as HTMLElement | null;
+			const role = target?.getAttribute("role");
 			if (
 				target &&
 				(target.tagName === "INPUT" ||
@@ -223,7 +239,10 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 					target.tagName === "SELECT" ||
 					target.isContentEditable ||
 					(e.key === " " &&
-						(target.tagName === "BUTTON" || target.tagName === "A")))
+						(target.tagName === "BUTTON" ||
+							target.tagName === "A" ||
+							role === "button" ||
+							role === "menuitem")))
 			) {
 				return;
 			}
@@ -348,6 +367,7 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 					max={maxSec}
 					value={currentSec}
 					aria-label="Seek lecture media"
+					aria-valuetext={formatTimestamp(currentMs)}
 					onChange={(e) => {
 						const sec = Number(e.target.value);
 						if (mediaRef.current) {
@@ -449,6 +469,7 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 						step={5}
 						value={volumePct}
 						aria-label="Volume (0% to 200%)"
+						aria-valuetext={`${volumePct}%`}
 						onChange={(e) => {
 							ensureAudioGain();
 							setVolumePct(Number(e.target.value));
@@ -469,6 +490,7 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 					size="xs"
 					onClick={cycleSpeed}
 					title="Playback speed"
+					aria-label={`Playback speed: ${playbackRate}x`}
 					className={`font-mono ${isFullscreen ? "border-white/30 bg-black/50 text-white hover:bg-white/20" : ""}`}
 				>
 					{playbackRate}x
@@ -512,7 +534,6 @@ export function MediaPlayer({ lecture, videoMaxHeight }: MediaPlayerProps) {
 
 					{activeSubtitle && (
 						<div
-							aria-live="polite"
 							className={`pointer-events-none absolute inset-x-4 flex justify-center ${
 								isFullscreen ? "bottom-16" : "bottom-3"
 							}`}
