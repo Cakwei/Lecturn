@@ -3,25 +3,35 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-store";
 import {
 	BookOpen,
+	ChevronLeft,
+	ChevronRight,
 	FileAudio,
 	Library,
 	Mic,
 	Moon,
 	RefreshCw,
 	Settings,
+	ShieldCheck,
 	Square,
 	Sun,
 	X,
 } from "lucide-react";
 import type * as React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "#/components/ui/button.tsx";
+import { DictationView } from "#/components/workspace/DictationView.tsx";
 import { LectureSidebar } from "#/components/workspace/LectureSidebar.tsx";
 import { MediaPlayer } from "#/components/workspace/MediaPlayer.tsx";
 import { SettingsDialog } from "#/components/workspace/SettingsDialog.tsx";
 import { SummaryAndChatPane } from "#/components/workspace/SummaryAndChatPane.tsx";
 import { TranscriptViewer } from "#/components/workspace/TranscriptViewer.tsx";
 import { lectureApi } from "#/lib/api/client.ts";
+import {
+	type DictationSyncState,
+	keyWordTokens,
+	loadDictationScript,
+	splitScriptLines,
+} from "#/lib/dictation/teleprompter.ts";
 import { platformAdapter } from "#/lib/platform/adapter.ts";
 import {
 	hydrateAiSecrets,
@@ -87,11 +97,48 @@ export const Route = createFileRoute("/")({ component: RootPage });
 
 function NotchPillPrototype() {
 	const [recording, setRecording] = useState(false);
+	const [syncState, setSyncState] = useState<DictationSyncState>(() => ({
+		script: loadDictationScript(),
+		currentLineIndex: 0,
+		currentWordIndex: 0,
+		isDictating: false,
+		wpm: 140,
+		detectedWpm: null,
+		voiceFollow: true,
+		captureProtected: true,
+	}));
 
 	useEffect(() => {
 		document.documentElement.classList.add("notch-window");
 		return () => document.documentElement.classList.remove("notch-window");
 	}, []);
+
+	useEffect(() => {
+		let active = true;
+		let unlisten: (() => void) | null = null;
+		void platformAdapter
+			.onDictationState((next) => {
+				if (!active) return;
+				setSyncState(next);
+				setRecording(next.isDictating);
+			})
+			.then((fn) => {
+				if (active) unlisten = fn;
+				else fn();
+			});
+		return () => {
+			active = false;
+			unlisten?.();
+		};
+	}, []);
+
+	const scriptLines = useMemo(
+		() => splitScriptLines(syncState.script),
+		[syncState.script],
+	);
+	const activeLine = scriptLines[syncState.currentLineIndex] ?? null;
+	const nextLine = scriptLines[syncState.currentLineIndex + 1] ?? null;
+
 	const [expanded, setExpanded] = useState(false);
 	const [elapsedSec, setElapsedSec] = useState(0);
 	const [bars, setBars] = useState<number[]>(() => Array(12).fill(0.18));
@@ -168,6 +215,25 @@ function NotchPillPrototype() {
 		};
 	}, [recording]);
 
+	const handleToggleDictation = () => {
+		const next = !recording;
+		setRecording(next);
+		void platformAdapter.emitDictationControl({ type: "toggle" });
+	};
+
+	const handleStep = (dir: "prev" | "next") => {
+		setSyncState((prev) => {
+			const total = scriptLines.length;
+			if (total === 0) return prev;
+			const nextIdx =
+				dir === "prev"
+					? Math.max(0, prev.currentLineIndex - 1)
+					: Math.min(total - 1, prev.currentLineIndex + 1);
+			return { ...prev, currentLineIndex: nextIdx };
+		});
+		void platformAdapter.emitDictationControl({ type: dir });
+	};
+
 	const mins = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
 	const secs = String(elapsedSec % 60).padStart(2, "0");
 	const isOpen = expanded || recording;
@@ -180,8 +246,8 @@ function NotchPillPrototype() {
 				onMouseLeave={() => setExpanded(false)}
 				className={`overflow-hidden border border-white/12 bg-[#050507]/95 text-white shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
 					isOpen
-						? "w-[344px] rounded-[28px] px-4 py-3"
-						: "w-[220px] rounded-b-[20px] rounded-t-[8px] px-3 py-1.5"
+						? "w-[404px] rounded-[28px] px-4 py-3"
+						: "w-[230px] rounded-b-[20px] rounded-t-[8px] px-3 py-1.5"
 				}`}
 			>
 				{!isOpen ? (
@@ -194,10 +260,14 @@ function NotchPillPrototype() {
 							<span className="size-2 rounded-full bg-teal-400 shadow-[0_0_8px_#2dd4bf]" />
 							Lecturn
 						</span>
-						<span className="font-mono text-[10px] text-white/55">Ready</span>
+						<span className="font-mono text-[10px] text-white/55">
+							{scriptLines.length > 0
+								? `${syncState.currentLineIndex + 1}/${scriptLines.length}`
+								: "Ready"}
+						</span>
 					</button>
 				) : (
-					<div className="space-y-2.5">
+					<div className="space-y-2">
 						<div className="flex items-center justify-between gap-2">
 							<div className="flex items-center gap-2">
 								<img
@@ -207,15 +277,29 @@ function NotchPillPrototype() {
 								/>
 								<div>
 									<div className="flex items-center gap-1.5 text-xs font-semibold leading-none">
-										<span>{recording ? "Listening" : "Lecturn Island"}</span>
+										<span>{recording ? "Dictating" : "Lecturn Island"}</span>
 										{recording && (
 											<span className="size-1.5 animate-ping rounded-full bg-rose-500" />
+										)}
+										{syncState.captureProtected && (
+											<span
+												title="Hidden from OBS & screen recording"
+												className="inline-flex items-center gap-0.5 rounded bg-teal-500/20 px-1 py-0.5 text-[9px] font-medium text-teal-300"
+											>
+												<ShieldCheck className="size-2.5" />
+												Private
+											</span>
 										)}
 									</div>
 									<p className="mt-0.5 text-[10px] text-white/55">{micNote}</p>
 								</div>
 							</div>
 							<div className="flex items-center gap-1.5">
+								{syncState.detectedWpm !== null && (
+									<span className="rounded-full bg-teal-500/20 px-2 py-0.5 font-mono text-[10px] text-teal-300">
+										{syncState.detectedWpm} WPM
+									</span>
+								)}
 								<span className="rounded-full bg-white/8 px-2 py-0.5 font-mono text-[10px] text-white/80">
 									{mins}:{secs}
 								</span>
@@ -230,7 +314,40 @@ function NotchPillPrototype() {
 							</div>
 						</div>
 
-						<div className="flex h-7 items-center justify-center gap-1 rounded-xl bg-white/[0.04] px-3">
+						{activeLine && (
+							<div className="space-y-0.5 rounded-xl bg-white/[0.06] px-3 py-2 text-left">
+								<p className="line-clamp-2 text-xs font-medium leading-snug text-white">
+									{keyWordTokens(
+										activeLine,
+										String(syncState.currentLineIndex),
+									).map(({ key: wKey, word, index: wIdx }) => {
+										const isCurrent = wIdx === syncState.currentWordIndex;
+										const isSpoken = wIdx < syncState.currentWordIndex;
+										return (
+											<span
+												key={wKey}
+												className={
+													isCurrent
+														? "mr-1 inline-block rounded bg-teal-400 px-1 text-black"
+														: isSpoken
+															? "mr-1 inline-block text-white/40"
+															: "mr-1 inline-block text-white/95"
+												}
+											>
+												{word}
+											</span>
+										);
+									})}
+								</p>
+								{nextLine && (
+									<p className="line-clamp-1 text-[10px] text-white/45">
+										Next: {nextLine}
+									</p>
+								)}
+							</div>
+						)}
+
+						<div className="flex h-6 items-center justify-center gap-1 rounded-xl bg-white/[0.04] px-3">
 							{(
 								[
 									"b0",
@@ -250,7 +367,7 @@ function NotchPillPrototype() {
 								<span
 									key={barId}
 									style={{
-										height: `${Math.round((bars[idx] ?? 0.18) * 22)}px`,
+										height: `${Math.round((bars[idx] ?? 0.18) * 18)}px`,
 									}}
 									className={`w-1.5 rounded-full transition-[height] duration-75 ${
 										recording
@@ -261,10 +378,20 @@ function NotchPillPrototype() {
 							))}
 						</div>
 
-						<div className="flex items-center justify-between gap-2">
+						<div className="flex items-center justify-between gap-1.5">
+							{scriptLines.length > 0 && (
+								<button
+									type="button"
+									aria-label="Previous script line"
+									onClick={() => handleStep("prev")}
+									className="rounded-full bg-white/10 p-1.5 text-white/80 transition-colors hover:bg-white/20"
+								>
+									<ChevronLeft className="size-3.5" />
+								</button>
+							)}
 							<button
 								type="button"
-								onClick={() => setRecording((r) => !r)}
+								onClick={handleToggleDictation}
 								className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-all ${
 									recording
 										? "bg-rose-500 text-white shadow-[0_0_16px_rgba(244,63,94,0.45)] hover:bg-rose-600"
@@ -278,6 +405,16 @@ function NotchPillPrototype() {
 								)}
 								{recording ? "Stop Dictation" : "Start Dictation"}
 							</button>
+							{scriptLines.length > 0 && (
+								<button
+									type="button"
+									aria-label="Next script line"
+									onClick={() => handleStep("next")}
+									className="rounded-full bg-white/10 p-1.5 text-white/80 transition-colors hover:bg-white/20"
+								>
+									<ChevronRight className="size-3.5" />
+								</button>
+							)}
 						</div>
 					</div>
 				)}
@@ -306,6 +443,9 @@ function LectureWorkspace() {
 		document.documentElement.classList.toggle("dark", theme === "dark");
 	}, [theme]);
 	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [workspaceMode, setWorkspaceMode] = useState<"lectures" | "dictation">(
+		"lectures",
+	);
 	const [baseUrlReady, setBaseUrlReady] = useState(false);
 	const [backendReady, setBackendReady] = useState(false);
 	const [bypassLoadingScreen, setBypassLoadingScreen] = useState(false);
@@ -799,222 +939,256 @@ function LectureWorkspace() {
 				</output>
 			)}
 
-			{/* Mobile Tab Switcher (hidden on lg+ desktop 3-pane layout) */}
-			<div
-				aria-label="Workspace sections"
-				role="tablist"
-				className="flex items-center justify-around border-b border-border bg-card px-2 py-1.5 lg:hidden"
+			{/* Top Mode Bar */}
+			<nav
+				aria-label="Primary workspace mode"
+				className="flex items-center justify-between border-b border-border bg-card/60 px-3 py-1.5"
 			>
-				<Button
-					role="tab"
-					aria-selected={mobileTab === "library"}
-					variant={mobileTab === "library" ? "secondary" : "ghost"}
-					size="sm"
-					onClick={() => setMobileTab("library")}
-				>
-					<Library className="size-4" />
-					Library
-				</Button>
-				<Button
-					role="tab"
-					aria-selected={mobileTab === "transcript"}
-					variant={mobileTab === "transcript" ? "secondary" : "ghost"}
-					size="sm"
-					onClick={() => setMobileTab("transcript")}
-				>
-					<FileAudio className="size-4" />
-					Transcript
-				</Button>
-				<Button
-					role="tab"
-					aria-selected={mobileTab === "ai"}
-					variant={mobileTab === "ai" ? "secondary" : "ghost"}
-					size="sm"
-					onClick={() => setMobileTab("ai")}
-				>
-					<BookOpen className="size-4" />
-					Summary &amp; Q&amp;A
-				</Button>
-			</div>
-
-			{/* Responsive 3-Pane Resizable Desktop Flex / Tabbed Mobile View */}
-			<div
-				ref={containerRef}
-				style={
-					{
-						"--sidebar-w": `${paneWidths.sidebar}px`,
-						"--ai-w": `${paneWidths.ai}px`,
-					} as React.CSSProperties
-				}
-				className="flex min-h-0 flex-1 flex-col lg:flex-row"
-			>
-				<div
-					className={`min-h-0 w-full lg:w-[var(--sidebar-w)] lg:shrink-0 ${mobileTab === "library" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
-				>
-					<LectureSidebar
-						lectures={lectures}
-						isLoading={isLoading}
-						onOpenSettings={() => setSettingsOpen(true)}
-					/>
+				<div className="flex items-center gap-1">
+					<Button
+						variant={workspaceMode === "lectures" ? "secondary" : "ghost"}
+						size="xs"
+						onClick={() => setWorkspaceMode("lectures")}
+						className="gap-1.5"
+					>
+						<Library className="size-3.5" />
+						Lectures
+					</Button>
+					<Button
+						variant={workspaceMode === "dictation" ? "secondary" : "ghost"}
+						size="xs"
+						onClick={() => setWorkspaceMode("dictation")}
+						className="gap-1.5"
+					>
+						<Mic className="size-3.5" />
+						Dictation
+					</Button>
 				</div>
+			</nav>
 
-				{/* Left-Center Resize Handle */}
-				<hr
-					aria-orientation="vertical"
-					aria-label="Resize lecture library"
-					aria-valuenow={paneWidths.sidebar}
-					aria-valuemin={MIN_SIDEBAR_WIDTH}
-					aria-valuemax={MAX_SIDEBAR_WIDTH}
-					tabIndex={0}
-					title="Drag to resize (double-click to reset)"
-					onPointerDown={(e) => startResize("left", e)}
-					onDoubleClick={() =>
-						updatePaneWidths((p) => ({
-							...p,
-							sidebar: DEFAULT_SIDEBAR_WIDTH,
-						}))
-					}
-					onKeyDown={(e) => {
-						if (e.key === "ArrowLeft") {
-							updatePaneWidths((p) => ({
-								...p,
-								sidebar: Math.max(MIN_SIDEBAR_WIDTH, p.sidebar - 16),
-							}));
-						} else if (e.key === "ArrowRight") {
-							updatePaneWidths((p) => ({
-								...p,
-								sidebar: Math.min(MAX_SIDEBAR_WIDTH, p.sidebar + 16),
-							}));
+			{workspaceMode === "dictation" ? (
+				<DictationView />
+			) : (
+				<>
+					{/* Mobile Tab Switcher (hidden on lg+ desktop 3-pane layout) */}
+					<div
+						aria-label="Workspace sections"
+						role="tablist"
+						className="flex items-center justify-around border-b border-border bg-card px-2 py-1.5 lg:hidden"
+					>
+						<Button
+							role="tab"
+							aria-selected={mobileTab === "library"}
+							variant={mobileTab === "library" ? "secondary" : "ghost"}
+							size="sm"
+							onClick={() => setMobileTab("library")}
+						>
+							<Library className="size-4" />
+							Library
+						</Button>
+						<Button
+							role="tab"
+							aria-selected={mobileTab === "transcript"}
+							variant={mobileTab === "transcript" ? "secondary" : "ghost"}
+							size="sm"
+							onClick={() => setMobileTab("transcript")}
+						>
+							<FileAudio className="size-4" />
+							Transcript
+						</Button>
+						<Button
+							role="tab"
+							aria-selected={mobileTab === "ai"}
+							variant={mobileTab === "ai" ? "secondary" : "ghost"}
+							size="sm"
+							onClick={() => setMobileTab("ai")}
+						>
+							<BookOpen className="size-4" />
+							Summary &amp; Q&amp;A
+						</Button>
+					</div>
+
+					{/* Responsive 3-Pane Resizable Desktop Flex / Tabbed Mobile View */}
+					<div
+						ref={containerRef}
+						style={
+							{
+								"--sidebar-w": `${paneWidths.sidebar}px`,
+								"--ai-w": `${paneWidths.ai}px`,
+							} as React.CSSProperties
 						}
-					}}
-					className="m-0 hidden h-auto w-1.5 shrink-0 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none lg:block"
-				/>
-
-				<main
-					id="main-content"
-					tabIndex={-1}
-					className={`flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none ${mobileTab === "transcript" ? "flex" : "hidden"} lg:flex`}
-				>
-					{activeLecture ? (
-						<>
-							<div className="border-b border-border bg-card/50 px-4 py-2.5">
-								<h1 className="truncate text-base font-semibold">
-									{activeLecture.title}
-								</h1>
-								<p className="truncate text-xs text-muted-foreground">
-									{activeLecture.original_filename}
-									{activeLecture.course ? ` • ${activeLecture.course}` : ""}
-								</p>
-							</div>
-							<MediaPlayer
-								lecture={activeLecture}
-								videoMaxHeight={videoMaxHeight}
-							/>
-							{isActiveVideo && (
-								<hr
-									aria-orientation="horizontal"
-									aria-label="Resize video player height"
-									aria-valuemin={MIN_VIDEO_HEIGHT}
-									aria-valuemax={MAX_VIDEO_HEIGHT}
-									aria-valuenow={videoMaxHeight}
-									tabIndex={0}
-									title="Drag to resize video (double-click to reset)"
-									onPointerDown={startVideoResize}
-									onDoubleClick={() =>
-										updateVideoHeight(() => DEFAULT_VIDEO_HEIGHT)
-									}
-									onKeyDown={(e) => {
-										if (e.key === "ArrowUp") {
-											e.preventDefault();
-											updateVideoHeight((h) => h - 16);
-										} else if (e.key === "ArrowDown") {
-											e.preventDefault();
-											updateVideoHeight((h) => h + 16);
-										} else if (e.key === "Home") {
-											e.preventDefault();
-											updateVideoHeight(() => DEFAULT_VIDEO_HEIGHT);
-										}
-									}}
-									className="m-0 h-1.5 w-full shrink-0 cursor-row-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:ring-2 focus-visible:ring-ring"
-								/>
-							)}
-							<TranscriptViewer
-								key={activeLecture.id}
-								lecture={activeLecture}
-								latestSummaryMarkdown={summaries[0]?.content_markdown}
+						className="flex min-h-0 flex-1 flex-col lg:flex-row"
+					>
+						<div
+							className={`min-h-0 w-full lg:w-[var(--sidebar-w)] lg:shrink-0 ${mobileTab === "library" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
+						>
+							<LectureSidebar
+								lectures={lectures}
+								isLoading={isLoading}
 								onOpenSettings={() => setSettingsOpen(true)}
 							/>
-						</>
-					) : (
-						<div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-							<FileAudio className="size-12 text-muted-foreground/40" />
-							<div className="max-w-sm space-y-1">
-								<h1 className="text-lg font-semibold">
-									Select or Import a Lecture
-								</h1>
-								<p className="text-sm text-muted-foreground">
-									Import a 3+ hour audio or video lecture from the sidebar to
-									transcribe with Whisper and generate a structured study guide.
-								</p>
-							</div>
-							<Button
-								variant="outline"
-								size="sm"
-								onClick={() => setSettingsOpen(true)}
-							>
-								Configure Backend & AI Keys
-							</Button>
 						</div>
-					)}
-				</main>
 
-				{/* Center-Right Resize Handle */}
-				<hr
-					aria-orientation="vertical"
-					aria-label="Resize summary and Q&A pane"
-					aria-valuenow={paneWidths.ai}
-					aria-valuemin={MIN_AI_WIDTH}
-					aria-valuemax={MAX_AI_WIDTH}
-					tabIndex={0}
-					title="Drag to resize (double-click to reset)"
-					onPointerDown={(e) => startResize("right", e)}
-					onDoubleClick={() =>
-						updatePaneWidths((p) => ({ ...p, ai: DEFAULT_AI_WIDTH }))
-					}
-					onKeyDown={(e) => {
-						if (e.key === "ArrowLeft") {
-							updatePaneWidths((p) => ({
-								...p,
-								ai: Math.min(MAX_AI_WIDTH, p.ai + 16),
-							}));
-						} else if (e.key === "ArrowRight") {
-							updatePaneWidths((p) => ({
-								...p,
-								ai: Math.max(MIN_AI_WIDTH, p.ai - 16),
-							}));
-						}
-					}}
-					className="m-0 hidden h-auto w-1.5 shrink-0 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none lg:block"
-				/>
-
-				<div
-					className={`min-h-0 w-full min-w-[280px] lg:w-[var(--ai-w)] lg:shrink-0 ${mobileTab === "ai" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
-				>
-					{activeLecture ? (
-						<SummaryAndChatPane
-							key={activeLecture.id}
-							lecture={activeLecture}
+						{/* Left-Center Resize Handle */}
+						<hr
+							aria-orientation="vertical"
+							aria-label="Resize lecture library"
+							aria-valuenow={paneWidths.sidebar}
+							aria-valuemin={MIN_SIDEBAR_WIDTH}
+							aria-valuemax={MAX_SIDEBAR_WIDTH}
+							tabIndex={0}
+							title="Drag to resize (double-click to reset)"
+							onPointerDown={(e) => startResize("left", e)}
+							onDoubleClick={() =>
+								updatePaneWidths((p) => ({
+									...p,
+									sidebar: DEFAULT_SIDEBAR_WIDTH,
+								}))
+							}
+							onKeyDown={(e) => {
+								if (e.key === "ArrowLeft") {
+									updatePaneWidths((p) => ({
+										...p,
+										sidebar: Math.max(MIN_SIDEBAR_WIDTH, p.sidebar - 16),
+									}));
+								} else if (e.key === "ArrowRight") {
+									updatePaneWidths((p) => ({
+										...p,
+										sidebar: Math.min(MAX_SIDEBAR_WIDTH, p.sidebar + 16),
+									}));
+								}
+							}}
+							className="m-0 hidden h-auto w-1.5 shrink-0 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none lg:block"
 						/>
-					) : (
-						<aside
-							aria-label="Summary and Q&A"
-							className="hidden h-full items-center justify-center border-l border-border bg-card p-6 text-center text-xs text-muted-foreground lg:flex"
+
+						<main
+							id="main-content"
+							tabIndex={-1}
+							className={`flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none ${mobileTab === "transcript" ? "flex" : "hidden"} lg:flex`}
 						>
-							Summary & Q&A will appear once a lecture is selected.
-						</aside>
-					)}
-				</div>
-			</div>
+							{activeLecture ? (
+								<>
+									<div className="border-b border-border bg-card/50 px-4 py-2.5">
+										<h1 className="truncate text-base font-semibold">
+											{activeLecture.title}
+										</h1>
+										<p className="truncate text-xs text-muted-foreground">
+											{activeLecture.original_filename}
+											{activeLecture.course ? ` • ${activeLecture.course}` : ""}
+										</p>
+									</div>
+									<MediaPlayer
+										lecture={activeLecture}
+										videoMaxHeight={videoMaxHeight}
+									/>
+									{isActiveVideo && (
+										<hr
+											aria-orientation="horizontal"
+											aria-label="Resize video player height"
+											aria-valuemin={MIN_VIDEO_HEIGHT}
+											aria-valuemax={MAX_VIDEO_HEIGHT}
+											aria-valuenow={videoMaxHeight}
+											tabIndex={0}
+											title="Drag to resize video (double-click to reset)"
+											onPointerDown={startVideoResize}
+											onDoubleClick={() =>
+												updateVideoHeight(() => DEFAULT_VIDEO_HEIGHT)
+											}
+											onKeyDown={(e) => {
+												if (e.key === "ArrowUp") {
+													e.preventDefault();
+													updateVideoHeight((h) => h - 16);
+												} else if (e.key === "ArrowDown") {
+													e.preventDefault();
+													updateVideoHeight((h) => h + 16);
+												} else if (e.key === "Home") {
+													e.preventDefault();
+													updateVideoHeight(() => DEFAULT_VIDEO_HEIGHT);
+												}
+											}}
+											className="m-0 h-1.5 w-full shrink-0 cursor-row-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:ring-2 focus-visible:ring-ring"
+										/>
+									)}
+									<TranscriptViewer
+										key={activeLecture.id}
+										lecture={activeLecture}
+										latestSummaryMarkdown={summaries[0]?.content_markdown}
+										onOpenSettings={() => setSettingsOpen(true)}
+									/>
+								</>
+							) : (
+								<div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+									<FileAudio className="size-12 text-muted-foreground/40" />
+									<div className="max-w-sm space-y-1">
+										<h1 className="text-lg font-semibold">
+											Select or Import a Lecture
+										</h1>
+										<p className="text-sm text-muted-foreground">
+											Import a 3+ hour audio or video lecture from the sidebar
+											to transcribe with Whisper and generate a structured study
+											guide.
+										</p>
+									</div>
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() => setSettingsOpen(true)}
+									>
+										Configure Backend & AI Keys
+									</Button>
+								</div>
+							)}
+						</main>
+
+						{/* Center-Right Resize Handle */}
+						<hr
+							aria-orientation="vertical"
+							aria-label="Resize summary and Q&A pane"
+							aria-valuenow={paneWidths.ai}
+							aria-valuemin={MIN_AI_WIDTH}
+							aria-valuemax={MAX_AI_WIDTH}
+							tabIndex={0}
+							title="Drag to resize (double-click to reset)"
+							onPointerDown={(e) => startResize("right", e)}
+							onDoubleClick={() =>
+								updatePaneWidths((p) => ({ ...p, ai: DEFAULT_AI_WIDTH }))
+							}
+							onKeyDown={(e) => {
+								if (e.key === "ArrowLeft") {
+									updatePaneWidths((p) => ({
+										...p,
+										ai: Math.min(MAX_AI_WIDTH, p.ai + 16),
+									}));
+								} else if (e.key === "ArrowRight") {
+									updatePaneWidths((p) => ({
+										...p,
+										ai: Math.max(MIN_AI_WIDTH, p.ai - 16),
+									}));
+								}
+							}}
+							className="m-0 hidden h-auto w-1.5 shrink-0 cursor-col-resize border-0 bg-transparent transition-colors hover:bg-primary/25 focus-visible:bg-primary/30 focus-visible:outline-none lg:block"
+						/>
+
+						<div
+							className={`min-h-0 w-full min-w-[280px] lg:w-[var(--ai-w)] lg:shrink-0 ${mobileTab === "ai" ? "flex-1 lg:flex-initial" : "hidden"} lg:block`}
+						>
+							{activeLecture ? (
+								<SummaryAndChatPane
+									key={activeLecture.id}
+									lecture={activeLecture}
+								/>
+							) : (
+								<aside
+									aria-label="Summary and Q&A"
+									className="hidden h-full items-center justify-center border-l border-border bg-card p-6 text-center text-xs text-muted-foreground lg:flex"
+								>
+									Summary & Q&A will appear once a lecture is selected.
+								</aside>
+							)}
+						</div>
+					</div>
+				</>
+			)}
 
 			<SettingsDialog
 				open={settingsOpen}

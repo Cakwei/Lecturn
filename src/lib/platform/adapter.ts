@@ -1,3 +1,8 @@
+import type {
+	DictationControlAction,
+	DictationSyncState,
+} from "#/lib/dictation/teleprompter.ts";
+
 /**
  * Platform abstraction layer so the same React/TanStack core runs on
  * Tauri Desktop today and Tauri Mobile / React Native in the future.
@@ -39,6 +44,15 @@ export interface PlatformAdapter {
 	getBackendStatus(): Promise<BackendStatus | null>;
 	ensureAppStorage(): Promise<boolean>;
 	toggleNotchPrototype(): Promise<boolean | null>;
+	setNotchCaptureProtected(protectedMode: boolean): Promise<boolean | null>;
+	emitDictationState(state: DictationSyncState): Promise<void>;
+	onDictationState(
+		handler: (state: DictationSyncState) => void,
+	): Promise<() => void>;
+	emitDictationControl(action: DictationControlAction): Promise<void>;
+	onDictationControl(
+		handler: (action: DictationControlAction) => void,
+	): Promise<() => void>;
 	getAppVersion(): Promise<string | null>;
 	getDiagnosticsLogs(): Promise<DiagnosticsLogs | null>;
 	pickMediaFile(): Promise<string | null>;
@@ -215,6 +229,130 @@ export const platformAdapter: PlatformAdapter = {
 		} catch {
 			return null;
 		}
+	},
+
+	async setNotchCaptureProtected(
+		protectedMode: boolean,
+	): Promise<boolean | null> {
+		const tauri = getTauriInternals();
+		if (!tauri) return null;
+		try {
+			return await tauri.invoke<boolean>("set_notch_capture_protected", {
+				protected: protectedMode,
+			});
+		} catch {
+			return null;
+		}
+	},
+
+	async emitDictationState(state: DictationSyncState): Promise<void> {
+		if (typeof BroadcastChannel !== "undefined") {
+			try {
+				const ch = new BroadcastChannel("lecturn-dictation");
+				ch.postMessage({ channel: "state", payload: state });
+				ch.close();
+			} catch {
+				// Ignore BroadcastChannel errors
+			}
+		}
+		const tauri = getTauriInternals();
+		if (!tauri) return;
+		try {
+			const { emit } = await import("@tauri-apps/api/event");
+			await emit("dictation://state", state);
+		} catch {
+			// Ignore event emission errors
+		}
+	},
+
+	async onDictationState(
+		handler: (state: DictationSyncState) => void,
+	): Promise<() => void> {
+		const cleanups: Array<() => void> = [];
+		if (typeof BroadcastChannel !== "undefined") {
+			try {
+				const ch = new BroadcastChannel("lecturn-dictation");
+				ch.onmessage = (ev: MessageEvent) => {
+					if (ev.data?.channel === "state" && ev.data?.payload) {
+						handler(ev.data.payload as DictationSyncState);
+					}
+				};
+				cleanups.push(() => ch.close());
+			} catch {
+				// Ignore BroadcastChannel errors
+			}
+		}
+		const tauri = getTauriInternals();
+		if (tauri) {
+			try {
+				const { listen } = await import("@tauri-apps/api/event");
+				const unlisten = await listen<DictationSyncState>(
+					"dictation://state",
+					(event) => handler(event.payload),
+				);
+				cleanups.push(unlisten);
+			} catch {
+				// Ignore listener errors
+			}
+		}
+		return () => {
+			for (const fn of cleanups) fn();
+		};
+	},
+
+	async emitDictationControl(action: DictationControlAction): Promise<void> {
+		if (typeof BroadcastChannel !== "undefined") {
+			try {
+				const ch = new BroadcastChannel("lecturn-dictation");
+				ch.postMessage({ channel: "control", payload: action });
+				ch.close();
+			} catch {
+				// Ignore BroadcastChannel errors
+			}
+		}
+		const tauri = getTauriInternals();
+		if (!tauri) return;
+		try {
+			const { emit } = await import("@tauri-apps/api/event");
+			await emit("dictation://control", action);
+		} catch {
+			// Ignore event emission errors
+		}
+	},
+
+	async onDictationControl(
+		handler: (action: DictationControlAction) => void,
+	): Promise<() => void> {
+		const cleanups: Array<() => void> = [];
+		if (typeof BroadcastChannel !== "undefined") {
+			try {
+				const ch = new BroadcastChannel("lecturn-dictation");
+				ch.onmessage = (ev: MessageEvent) => {
+					if (ev.data?.channel === "control" && ev.data?.payload) {
+						handler(ev.data.payload as DictationControlAction);
+					}
+				};
+				cleanups.push(() => ch.close());
+			} catch {
+				// Ignore BroadcastChannel errors
+			}
+		}
+		const tauri = getTauriInternals();
+		if (tauri) {
+			try {
+				const { listen } = await import("@tauri-apps/api/event");
+				const unlisten = await listen<DictationControlAction>(
+					"dictation://control",
+					(event) => handler(event.payload),
+				);
+				cleanups.push(unlisten);
+			} catch {
+				// Ignore listener errors
+			}
+		}
+		return () => {
+			for (const fn of cleanups) fn();
+		};
 	},
 
 	async getAppVersion(): Promise<string | null> {
